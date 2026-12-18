@@ -5,7 +5,7 @@
 
 | 仓库 | 内容 |
 |---|---|
-| [`typarcx/linux-meizu-m2381`](https://github.com/typarcx/linux-meizu-m2381) | 内核源码树（约 96,128 个文件） |
+| [`typarcx/meizu20-linux`](https://github.com/typarcx/meizu20-linux) | 内核源码树（约 96,128 个文件） |
 | 本仓库 `typarcx/meizu-m2381-build` | `build.sh` 与可版本化的配置素材（约 45 KB） |
 
 内核仓库以 **git submodule** 挂到本仓库的 `linux/` 路径，由 gitlink 锁定精确
