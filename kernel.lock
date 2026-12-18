@@ -1,0 +1,4 @@
+# Kernel source dependency for reproducible flash-package builds.
+# KERNEL_SRC may point at any local checkout; build.sh verifies its HEAD.
+KERNEL_REPO=https://github.com/typarcx/meizu20-linux.git
+KERNEL_COMMIT=0149d78b2c191d35a31b04aec94dfba75100206d

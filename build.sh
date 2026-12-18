@@ -5,7 +5,7 @@ BASE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 WORKSPACE="$BASE_DIR"
 SOURCE_DIR="$WORKSPACE/source"
 OEM_DIR="$WORKSPACE/原厂"
-KERNEL_SRC="$WORKSPACE/linux"
+KERNEL_SRC="${KERNEL_SRC:-$WORKSPACE/linux}"
 KERNEL_CONFIG="$KERNEL_SRC/.config"
 KERNEL_IMAGE="$KERNEL_SRC/arch/arm64/boot/Image"
 KERNEL_DTB="$KERNEL_SRC/arch/arm64/boot/dts/qcom/sm8550-meizu-20.dtb"
@@ -126,11 +126,30 @@ print(root_uuid)
 PY
 }
 
-for cmd in avbtool aarch64-linux-gnu-gcc bsdtar cpio dtc e2fsck fakeroot \
+for cmd in avbtool aarch64-linux-gnu-gcc bsdtar cpio dtc e2fsck fakeroot git \
 	img2simg make mkbootimg mke2fs nproc python3 sha256sum sort tar \
 	unpack_bootimg zstd; do
 	command -v "$cmd" >/dev/null || die "required command not found: $cmd"
 done
+
+# Kernel dependency is plain data (kernel.lock), not a git submodule: any local
+# checkout works as long as its HEAD matches the pinned commit.
+KERNEL_LOCK="$WORKSPACE/kernel.lock"
+[[ -s "$KERNEL_LOCK" ]] || die "required input missing or empty: $KERNEL_LOCK"
+read_kernel_lock() {
+	local key=$1 k v
+	while IFS='=' read -r k v || [[ -n "$k" ]]; do
+		[[ "$k" == "$key" && -n "$v" ]] && { printf '%s' "$v"; return 0; }
+	done < "$KERNEL_LOCK"
+	die "kernel.lock missing $key"
+}
+KERNEL_LOCK_COMMIT=$(read_kernel_lock KERNEL_COMMIT)
+[[ -e "$KERNEL_SRC/.git" ]] \
+	|| die "kernel source not found at $KERNEL_SRC (run ./setup.sh or set KERNEL_SRC)"
+KERNEL_SRC_HEAD=$(git -C "$KERNEL_SRC" rev-parse HEAD 2>/dev/null) \
+	|| die "cannot read git HEAD in $KERNEL_SRC"
+[[ "$KERNEL_SRC_HEAD" == "$KERNEL_LOCK_COMMIT" ]] \
+	|| die "kernel source HEAD $KERNEL_SRC_HEAD does not match kernel.lock ($KERNEL_LOCK_COMMIT); run ./setup.sh or update kernel.lock"
 
 for path in "$KERNEL_CONFIG" "$ARCH_ROOTFS" "$ARCH_ROOTFS.sig" "$MODULES_ARCHIVE" \
 	"$DTBO_SOURCE" "$INIT_SOURCE" "$OEM_DIR/rawprogram0.xml" "$OEM_BOOT" "$OEM_INIT_BOOT" \

@@ -1,15 +1,16 @@
 # Meizu 20 (m2381) Flash Package Build
 
 从主线 Linux 内核源码与 Arch Linux ARM64 rootfs 生成 Meizu 20 (`m2381`, SM8550 / kalama)
-可刷入的完整分区镜像包。项目拆成两个独立仓库：
+可刷入的完整分区镜像包。项目拆成两个完全独立的仓库：
 
 | 仓库 | 内容 |
 |---|---|
 | [`typarcx/meizu20-linux`](https://github.com/typarcx/meizu20-linux) | 内核源码树（约 96,128 个文件） |
 | 本仓库 `typarcx/meizu-m2381-build` | `build.sh` 与可版本化的配置素材（约 45 KB） |
 
-内核仓库以 **git submodule** 挂到本仓库的 `linux/` 路径，由 gitlink 锁定精确
-commit，因此 `build.sh` 的 `KERNEL_SRC="$WORKSPACE/linux"` 无需任何改动。
+两个仓库之间不用 git submodule，而是由 `kernel.lock` 记录内核仓库地址与精确
+commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责检出。
+`KERNEL_SRC` 可指向任意本地路径，默认 `$WORKSPACE/linux`。
 
 | 项 | 值 |
 |---|---|
@@ -23,8 +24,9 @@ commit，因此 `build.sh` 的 `KERNEL_SRC="$WORKSPACE/linux"` 无需任何改�
 
 ```
 build.sh                          # 唯一构建入口
-.gitmodules                       # 内核源码 submodule 声明
-linux/                            # submodule 检出的内核源码树
+setup.sh                          # 按 kernel.lock 检出内核源码
+kernel.lock                       # 内核仓库地址 + 锁定 commit
+linux/                            # 本地内核源码树（被 .gitignore 排除）
 source/
   dtbo/dtbo.dts                   # 自造 DTBO 模板
   init_boot/init.c                # init_boot 的 init 程序
@@ -38,6 +40,7 @@ SHA256SUMS.txt                    # 最近一次产物的校验清单
 
 | 路径 | 用途 |
 |---|---|
+| `linux/` | 内核源码树，由 `setup.sh` 检出，版本由 `kernel.lock` 锁定 |
 | `原厂/` | 原厂分区镜像、`rawprogram0.xml`、`gpt_main0.bin` |
 | `source/userdata/arch-rootfs.tar.gz` (+ `.sig`) | Arch Linux ARM64 根文件系统归档 |
 | `source/userdata/kernel-modules.tar.gz` | 内核模块包，由脚本自动重建覆盖 |
@@ -48,22 +51,25 @@ SHA256SUMS.txt                    # 最近一次产物的校验清单
 ## 获取代码
 
 ```bash
-git clone --recurse-submodules https://github.com/typarcx/meizu-m2381-build.git
+git clone https://github.com/typarcx/meizu-m2381-build.git
 cd meizu-m2381-build
+./setup.sh                        # 检出 kernel.lock 锁定的内核源码到 linux/
 ```
 
-若已 clone 过但没带 submodule：`git submodule update --init`。
-`.gitmodules` 使用 HTTPS 地址以便公开克隆；本地如需推送内核提交，
-可把 `linux/` 内的 origin 改为 SSH，并按需 `git submodule update --remote`
-前进到内核仓库新提交后由本仓库提交新的 gitlink。
+`setup.sh` 默认目标为 `./linux`，可用 `./setup.sh /path/to/kernel` 或 `KERNEL_SRC`
+环境变量指定其他位置；已有检出时只校验 HEAD，不会覆盖本地编译产物。
+
+采用新内核版本时，只需改 `kernel.lock` 的 `KERNEL_COMMIT` 一行，并让本地源码树
+前进到该 commit；仓库改名同理，只改 `KERNEL_REPO` 一行。无需同步 gitlink 或
+`.gitmodules`，本地目录名也不受仓库名约束。
 
 ## 前置条件
 
-内核源码由上述 submodule 提供，无需另外放置。其余依赖：
+内核源码由 `setup.sh` 按 `kernel.lock` 检出（或自带任意本地检出树）。其余依赖：
 
 工具：`avbtool`、`mkbootimg`、`unpack_bootimg`、`dtc`、`img2simg`、`mke2fs`、
 `e2fsck`、`fakeroot`、`bsdtar`、`cpio`、`zstd`、`aarch64-linux-gnu-gcc`、
-`python3`、`make` 等（`build.sh` 启动时逐个校验）。
+`python3`、`make`、`git` 等（`build.sh` 启动时逐个校验）。
 
 外部凭据：`~/.local/share/meizu-m2381-avb/boot-arch-key.pem`（自签 AVB 密钥）。
 
@@ -74,12 +80,13 @@ cd meizu-m2381-build
 ## 用法
 
 ```bash
-./build.sh                    # 标准构建
-./build.sh --usb-serial-debug # 启用 USB 串口控制台，输出 SHA256SUMS-debug.txt
+./build.sh                               # 标准构建
+./build.sh --usb-serial-debug            # 启用 USB 串口控制台，输出 SHA256SUMS-debug.txt
+KERNEL_SRC=/path/to/kernel ./build.sh    # 使用其他内核源码树
 ```
 
-脚本每阶段会校验输入、DTB bootargs、bootconfig、DTBO 板型匹配与 AVB 链，
-任一不符即中止。
+脚本启动即比对内核源码 HEAD 与 `kernel.lock`，随后每阶段校验输入、DTB bootargs、
+bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
 
 ## 输出
 
@@ -92,6 +99,8 @@ cd meizu-m2381-build
 
 ## 关键实现
 
+- **内核版本锁定**：`kernel.lock` 用纯数据声明内核仓库与 commit，`build.sh`
+  校验 HEAD；保留可复现性，同时去掉 submodule 的路径约束、改名同步与两步提交。
 - **模块自动同步**：每次运行以当前 `kernelrelease` 重编译 `modules`，用
   `--strip-debug` 与确定性 tar 参数重建 `kernel-modules.tar.gz`，旧版本模块不残留；
   rootfs UUID 不变时复用已有 `userdata.img`，避免重复生成 1.9 GiB 镜像。
