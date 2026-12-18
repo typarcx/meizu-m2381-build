@@ -1,0 +1,21 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "qcom,kalama-mtp", "qcom,kalama", "qcom,mtp";
+	model = "@MODEL@";
+	qcom,msm-id = <0x218 0x20000 0x207 0x20000 0x207 0x10000 0x218 0x10000>;
+	qcom,board-id = <0x10008 0x00>;
+	meizu,board-id = <@BOARD0@ @BOARD1@>;
+	meizu,chip-version = "@CHIP@";
+	meizu,selfmade = "1";
+
+	/* ABL requires /__fixups__ with a resolvable symbol in every DTBO entry.
+	 * An empty __overlay__ still makes dtc -@ emit __fixups__ for &spmi_bus,
+	 * but merges no property or child node into the mainline DTB. */
+	fragment@0 {
+		target = <&spmi_bus>;
+		__overlay__ {
+		};
+	};
+};

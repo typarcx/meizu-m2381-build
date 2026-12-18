@@ -1,0 +1,18 @@
+# linux/ is a git submodule (see .gitmodules), not an ignored directory.
+# OEM factory images and partition table (local input only)
+/原厂/
+
+# Large / generated local inputs
+/source/userdata/arch-rootfs.tar.gz
+/source/userdata/kernel-modules.tar.gz
+/source/userdata/firmware/
+/source/vendor_boot/dtb
+
+# Build outputs
+/spoof/
+/source/.android-arch-build.*/
+SHA256SUMS-debug.txt
+
+# Editor / OS cruft
+*.swp
+.DS_Store

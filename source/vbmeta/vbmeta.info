@@ -1,0 +1,29 @@
+Minimum libavb version:   1.0
+Header Block:             256 bytes
+Authentication Block:     0 bytes
+Auxiliary Block:          1600 bytes
+Algorithm:                NONE
+Rollback Index:           0
+Flags:                    3
+Rollback Index Location:  0
+Release String:           'avbtool 1.4.0'
+Descriptors:
+    Chain Partition descriptor:
+      Partition Name:          boot
+      Rollback Index Location: 3
+      Public key (sha1):       0230f0f25940d0828b71bb82158b783bc00a00bd
+      Flags:                   0
+    Hash descriptor:
+      Image Size:            450560 bytes
+      Hash Algorithm:        sha256
+      Partition Name:        init_boot
+      Salt:                  c589b4540f37c6f6f53d4755a0e4d517ee54ed1d4b9fd3e174a91245cdc9d537
+      Digest:                ce3d8f90f9db96b27aedc0a21e5a244c382a9c02dd87cd1e3c70a95aae282985
+      Flags:                 0
+    Hash descriptor:
+      Image Size:            311296 bytes
+      Hash Algorithm:        sha256
+      Partition Name:        vendor_boot
+      Salt:                  3c2b837b90f3a45e816841e7aa72587e1ed371801fcbcb4e6dfb15d96ff095fc
+      Digest:                efd19f2e89974038eb7e1c555a826ae9451779d00b0874c4bc2e465db1d159f7
+      Flags:                 0
