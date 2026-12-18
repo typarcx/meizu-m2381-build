@@ -28,7 +28,7 @@ DTBO_SIZE=25165824
 # Kernel early root lookup (block/early-lookup.c early_lookup_bdev) only knows
 # PARTUUID=/PARTLABEL=/dev paths, not filesystem UUID=. Since init_boot has no
 # ramdisk the kernel must resolve root itself, so use the userdata GPT unique
-# partition GUID from the OEM partition table (原厂/gpt_main0.bin). The same
+# partition GUID from the OEM partition table (gpt_main0.bin). The same
 # value is also present in the DTB /chosen/bootargs and asserted below.
 ROOT_PARTUUID="2ecf7789-537d-16df-f8f0-dbba2d080798"
 

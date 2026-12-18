@@ -41,7 +41,6 @@ SHA256SUMS.txt                    # 最近一次产物的校验清单
 | 路径 | 用途 |
 |---|---|
 | `linux/` | 内核源码树，由 `setup.sh` 检出，版本由 `kernel.lock` 锁定 |
-| `../原厂/`（仓库同级，不在仓库内） | 原厂分区镜像、`rawprogram0.xml`、`gpt_main0.bin` |
 | `source/userdata/arch-rootfs.tar.gz` (+ `.sig`) | Arch Linux ARM64 根文件系统归档 |
 | `source/userdata/kernel-modules.tar.gz` | 内核模块包，由脚本自动重建覆盖 |
 | `source/userdata/firmware/qcom/sm8550/meizu/*.mbn` | 设备专有固件 |
@@ -65,8 +64,7 @@ cd meizu-m2381-build
 
 ## 前置条件
 
-内核源码由 `setup.sh` 按 `kernel.lock` 检出（或自带任意本地检出树）。原厂镜像放在
-仓库同级目录 `../原厂/`，不进入仓库目录，可用 `OEM_DIR` 环境变量指向别处。其余依赖：
+内核源码由 `setup.sh` 按 `kernel.lock` 检出（或自带任意本地检出树）。其余依赖：
 
 工具：`avbtool`、`mkbootimg`、`unpack_bootimg`、`dtc`、`img2simg`、`mke2fs`、
 `e2fsck`、`fakeroot`、`bsdtar`、`cpio`、`zstd`、`aarch64-linux-gnu-gcc`、
@@ -84,7 +82,6 @@ cd meizu-m2381-build
 ./build.sh                               # 标准构建
 ./build.sh --usb-serial-debug            # 启用 USB 串口控制台，输出 SHA256SUMS-debug.txt
 KERNEL_SRC=/path/to/kernel ./build.sh    # 使用其他内核源码树
-OEM_DIR=/path/to/原厂 ./build.sh         # 从别处读取原厂镜像
 ```
 
 脚本启动即比对内核源码 HEAD 与 `kernel.lock`，随后每阶段校验输入、DTB bootargs、
@@ -107,9 +104,9 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
   `--strip-debug` 与确定性 tar 参数重建 `kernel-modules.tar.gz`，旧版本模块不残留；
   rootfs UUID 不变时复用已有 `userdata.img`，避免重复生成 1.9 GiB 镜像。
 - **主线 DTB 直通**：内核以 `DTC_FLAGS=-@` 编译，dtb 原生带 `/__symbols__`，
-  满足原厂 ABL `ufdt_overlay_do_fixups` 契约；自造 DTBO 仅保留 `spmi_bus` 一条
+  满足 ABL `ufdt_overlay_do_fixups` 契约；自造 DTBO 仅保留 `spmi_bus` 一条
   fixup 且 `__overlay__` 为空，对主线 dtb 零属性写入。
-- **启动链**：保留原厂 ABL，用 `root=PARTUUID=...` 由内核解析根；
+- **启动链**：保留 ABL，用 `root=PARTUUID=...` 由内核解析根；
   `super` 分区复用为普通 ext4 数据卷，不改 GPT。
 - **AVB**：`boot` 链分区 + `vbmeta` 聚合其余描述符，
   末尾 `avbtool verify_image --follow_chain_partitions` 全链验证。
@@ -117,5 +114,5 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
 ## 许可与免责
 
 构建脚本与配置素材按各文件 SPDX 标头使用；内核源码遵循 GPL-2.0。
-原厂镜像与专有固件不随本仓库分发，请自行从设备提取。
+专有固件不随本仓库分发，请自行从设备提取。
 刷机会清除数据并可能使设备无法启动，操作前请自行备份并确认分区布局相符。
