@@ -25,6 +25,7 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 ```
 build.sh                          # 唯一构建入口
 setup.sh                          # 按 kernel.lock 检出内核源码
+verify.sh                         # 构建结束前自动执行的产物校验
 kernel.lock                       # 内核仓库地址 + 锁定 commit
 source/
   dtbo/dtbo.dts                   # 自造 DTBO 模板
@@ -84,6 +85,11 @@ KERNEL_SRC=/path/to/kernel ./build.sh    # 使用其他内核源码树
 
 脚本启动即比对内核源码 HEAD 与 `kernel.lock`，随后每阶段校验输入、DTB bootargs、
 bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
+
+构建结束前**自动运行 `verify.sh`**，无需手动执行：回读 `SHA256SUMS.txt`、
+逐字节比对 `boot.img` 与 `vendor_boot.img` 中的内核与主线 dtb、重编译比对
+`init_boot` 的 `/init`、复核 ABL fixup 契约与 10/10 空 overlay、模块包版本与
+AVB 全链；任一不符即构建失败。也可用 `./verify.sh` 单独复核当前 `spoof/`。
 
 ## 输出
 

@@ -794,5 +794,8 @@ SPOOF_SUBDIR=$(basename -- "$SPOOF_DIR")
 )
 mv -- "$WORK/$CHECKSUM_FILENAME" "$WORKSPACE/$CHECKSUM_FILENAME"
 
+printf '[verify] Running post-build verification\n'
+"$WORKSPACE/verify.sh" "$SPOOF_DIR" "$KERNEL_SRC" "$WORKSPACE/$CHECKSUM_FILENAME"
+
 cat "$WORKSPACE/$CHECKSUM_FILENAME"
 printf '\nBuilt, spoofed, and verified the flash package in %s\n' "$SPOOF_DIR"
