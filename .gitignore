@@ -1,6 +1,3 @@
-# Kernel source is a standalone repo (typarcx/meizu20-linux), pinned by kernel.lock.
-# setup.sh checks it out locally; it is never versioned in this repo.
-/linux/
 # Large / generated local inputs
 /source/userdata/arch-rootfs.tar.gz
 /source/userdata/kernel-modules.tar.gz

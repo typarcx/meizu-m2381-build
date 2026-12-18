@@ -10,7 +10,7 @@
 
 两个仓库之间不用 git submodule，而是由 `kernel.lock` 记录内核仓库地址与精确
 commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责检出。
-`KERNEL_SRC` 可指向任意本地路径，默认 `$WORKSPACE/linux`。
+`KERNEL_SRC` 可指向任意本地路径，默认仓库同级的 `meizu20-linux/`。
 
 | 项 | 值 |
 |---|---|
@@ -26,7 +26,6 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 build.sh                          # 唯一构建入口
 setup.sh                          # 按 kernel.lock 检出内核源码
 kernel.lock                       # 内核仓库地址 + 锁定 commit
-linux/                            # 本地内核源码树（被 .gitignore 排除）
 source/
   dtbo/dtbo.dts                   # 自造 DTBO 模板
   init_boot/init.c                # init_boot 的 init 程序
@@ -40,7 +39,6 @@ SHA256SUMS.txt                    # 最近一次产物的校验清单
 
 | 路径 | 用途 |
 |---|---|
-| `linux/` | 内核源码树，由 `setup.sh` 检出，版本由 `kernel.lock` 锁定 |
 | `source/userdata/arch-rootfs.tar.gz` (+ `.sig`) | Arch Linux ARM64 根文件系统归档 |
 | `source/userdata/kernel-modules.tar.gz` | 内核模块包，由脚本自动重建覆盖 |
 | `source/userdata/firmware/qcom/sm8550/meizu/*.mbn` | 设备专有固件 |
@@ -52,11 +50,11 @@ SHA256SUMS.txt                    # 最近一次产物的校验清单
 ```bash
 git clone https://github.com/typarcx/meizu-m2381-build.git
 cd meizu-m2381-build
-./setup.sh                        # 检出 kernel.lock 锁定的内核源码到 linux/
+./setup.sh                        # 检出 kernel.lock 锁定的内核源码到仓库同级目录
 ```
 
-`setup.sh` 默认目标为 `./linux`，可用 `./setup.sh /path/to/kernel` 或 `KERNEL_SRC`
-环境变量指定其他位置；已有检出时只校验 HEAD，不会覆盖本地编译产物。
+`setup.sh` 默认检出到仓库同级的 `meizu20-linux/`，可用 `./setup.sh /path/to/kernel`
+或 `KERNEL_SRC` 环境变量指定其他位置；已有检出时只校验 HEAD，不会覆盖本地编译产物。
 
 采用新内核版本时，只需改 `kernel.lock` 的 `KERNEL_COMMIT` 一行，并让本地源码树
 前进到该 commit；仓库改名同理，只改 `KERNEL_REPO` 一行。无需同步 gitlink 或
