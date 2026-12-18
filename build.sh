@@ -4,7 +4,7 @@ set -euo pipefail
 BASE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 WORKSPACE="$BASE_DIR"
 SOURCE_DIR="$WORKSPACE/source"
-OEM_DIR="$WORKSPACE/原厂"
+OEM_DIR="${OEM_DIR:-$(dirname -- "$WORKSPACE")/原厂}"
 KERNEL_SRC="${KERNEL_SRC:-$WORKSPACE/linux}"
 KERNEL_CONFIG="$KERNEL_SRC/.config"
 KERNEL_IMAGE="$KERNEL_SRC/arch/arm64/boot/Image"

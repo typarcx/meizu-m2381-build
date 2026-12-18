@@ -41,7 +41,7 @@ SHA256SUMS.txt                    # 最近一次产物的校验清单
 | 路径 | 用途 |
 |---|---|
 | `linux/` | 内核源码树，由 `setup.sh` 检出，版本由 `kernel.lock` 锁定 |
-| `原厂/` | 原厂分区镜像、`rawprogram0.xml`、`gpt_main0.bin` |
+| `../原厂/`（仓库同级，不在仓库内） | 原厂分区镜像、`rawprogram0.xml`、`gpt_main0.bin` |
 | `source/userdata/arch-rootfs.tar.gz` (+ `.sig`) | Arch Linux ARM64 根文件系统归档 |
 | `source/userdata/kernel-modules.tar.gz` | 内核模块包，由脚本自动重建覆盖 |
 | `source/userdata/firmware/qcom/sm8550/meizu/*.mbn` | 设备专有固件 |
@@ -65,7 +65,8 @@ cd meizu-m2381-build
 
 ## 前置条件
 
-内核源码由 `setup.sh` 按 `kernel.lock` 检出（或自带任意本地检出树）。其余依赖：
+内核源码由 `setup.sh` 按 `kernel.lock` 检出（或自带任意本地检出树）。原厂镜像放在
+仓库同级目录 `../原厂/`，不进入仓库目录，可用 `OEM_DIR` 环境变量指向别处。其余依赖：
 
 工具：`avbtool`、`mkbootimg`、`unpack_bootimg`、`dtc`、`img2simg`、`mke2fs`、
 `e2fsck`、`fakeroot`、`bsdtar`、`cpio`、`zstd`、`aarch64-linux-gnu-gcc`、
@@ -83,6 +84,7 @@ cd meizu-m2381-build
 ./build.sh                               # 标准构建
 ./build.sh --usb-serial-debug            # 启用 USB 串口控制台，输出 SHA256SUMS-debug.txt
 KERNEL_SRC=/path/to/kernel ./build.sh    # 使用其他内核源码树
+OEM_DIR=/path/to/原厂 ./build.sh         # 从别处读取原厂镜像
 ```
 
 脚本启动即比对内核源码 HEAD 与 `kernel.lock`，随后每阶段校验输入、DTB bootargs、
