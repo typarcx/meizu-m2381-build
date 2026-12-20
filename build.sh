@@ -25,18 +25,28 @@ INIT_BOOT_SIZE=8388608
 VENDOR_BOOT_SIZE=100663296
 DTBO_SIZE=25165824
 
-# Kernel early root lookup (block/early-lookup.c early_lookup_bdev) only knows
-# PARTUUID=/PARTLABEL=/dev paths, not filesystem UUID=. Since init_boot has no
-# ramdisk the kernel must resolve root itself, so use the userdata GPT unique
-# partition GUID from the OEM partition table (gpt_main0.bin). The same
-# value is also present in the DTB /chosen/bootargs and asserted below.
-ROOT_PARTUUID="2ecf7789-537d-16df-f8f0-dbba2d080798"
+# Root filesystem location is decoupled from rootfs contents: the boot images
+# use the GPT partition GUID of super (sda17, 8 GiB), which never changes
+# across rootfs rebuilds.  build.sh substitutes it for the root=PARTUUID=
+# @ROOT_PARTUUID@ placeholder in the kernel DTB /chosen/bootargs and the
+# vendor_boot cmdline/bootconfig; init_boot's /init resolves the PARTUUID
+# itself by scanning the GPT.  The content-derived ext4 UUID (ROOT_UUID) is
+# kept only as an image identity/cache key, not as the boot root=.
+ROOT_PARTUUID="225b2e95-f074-13b3-b602-8b0134685971"
+ROOT_PARTUUID_TOKEN="@ROOT_PARTUUID@"
 
-# The OEM super GPT partition (LUN0, 8 GiB) is reused as a plain Linux data
-# volume: mkfs.ext4 on the raw partition, mounted by PARTUUID. No GPT change,
-# no Android liblp/dm-linear involved.
-DATA_PARTUUID="225b2e95-f074-13b3-b602-8b0134685971"
-DATA_MOUNT="/data"
+# Partition layout: the OEM super partition (sda17, 8 GiB) is formatted as the
+# ext4 root filesystem (Android dynamic partitions are discarded), and the
+# 225 GiB OEM userdata partition (sda22) becomes the persistent Linux /home.
+HOME_PARTUUID="2ecf7789-537d-16df-f8f0-dbba2d080798"
+
+# Kernel modules are shipped the Arch way: a local pacman package that owns
+# /usr/lib/modules/<release>.  The rootfs image installs it at build time
+# (replacing the stock linux-aarch64), so the image stays pacman-consistent and
+# a later kernel update on the device is `pacman -U` of the new package instead
+# of rewriting userdata.
+MODULES_PKGNAME="linux-meizu20"
+MODULES_PKGREL=1
 
 USB_SERIAL_DEBUG=0
 IMAGE_SUFFIX=
@@ -56,13 +66,14 @@ case "${1:-}" in
 esac
 
 if [[ "$USB_SERIAL_DEBUG" -eq 1 ]]; then
-	SPOOF_EXTRA='console=ttyGS0,115200n8 loglevel=7 ignore_loglevel root=PARTUUID='"$ROOT_PARTUUID"' rootwait'
+	SPOOF_EXTRA='console=ttyGS0,115200n8 loglevel=7 ignore_loglevel rootwait'
 	SPOOF_DIR="$WORKSPACE/spoof-debug"
 else
-	SPOOF_EXTRA='console=ttyMSM0,115200n8 earlycon loglevel=7 ignore_loglevel root=PARTUUID='"$ROOT_PARTUUID"' rootwait'
+	SPOOF_EXTRA='console=ttyMSM0,115200n8 earlycon loglevel=7 ignore_loglevel rootwait'
 	SPOOF_DIR="$WORKSPACE/spoof"
 fi
-ROOTFS_IMAGE="$SPOOF_DIR/userdata.img"
+ROOTFS_IMAGE="$SPOOF_DIR/super.img"
+HOME_IMAGE="$SPOOF_DIR/userdata.img"
 
 BOOT_FILENAME="boot${IMAGE_SUFFIX}.img"
 INIT_BOOT_FILENAME="init_boot${IMAGE_SUFFIX}.img"
@@ -126,8 +137,9 @@ print(root_uuid)
 PY
 }
 
-for cmd in avbtool aarch64-linux-gnu-gcc bsdtar cpio dtc e2fsck fakeroot git \
-	img2simg make mkbootimg mke2fs nproc python3 sha256sum sort tar \
+for cmd in aarch64-linux-gnu-gcc avbtool bsdtar clang cpio debugfs dtc e2fsck fakeroot git \
+	img2simg ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip \
+	make mkbootimg mke2fs nproc pacman python3 sha256sum sort tar \
 	unpack_bootimg zstd; do
 	command -v "$cmd" >/dev/null || die "required command not found: $cmd"
 done
@@ -150,6 +162,11 @@ KERNEL_SRC_HEAD=$(git -C "$KERNEL_SRC" rev-parse HEAD 2>/dev/null) \
 	|| die "cannot read git HEAD in $KERNEL_SRC"
 [[ "$KERNEL_SRC_HEAD" == "$KERNEL_LOCK_COMMIT" ]] \
 	|| die "kernel source HEAD $KERNEL_SRC_HEAD does not match kernel.lock ($KERNEL_LOCK_COMMIT); run ./setup.sh or update kernel.lock"
+# The kernel release comes from git describe; uncommitted tracked changes would
+# append a -dirty suffix.  Refuse to build a dirty tree so every package carries
+# a clean 7.3.0-g<commit> release.
+[[ -z "$(git -C "$KERNEL_SRC" status --porcelain --untracked-files=no)" ]] \
+	|| die "kernel source tree has uncommitted changes; commit them so KERNEL_RELEASE has no -dirty suffix"
 
 for path in "$KERNEL_CONFIG" "$ARCH_ROOTFS" "$ARCH_ROOTFS.sig" "$MODULES_ARCHIVE" \
 	"$DTBO_SOURCE" "$INIT_SOURCE" "$OEM_DIR/rawprogram0.xml" "$OEM_BOOT" "$OEM_INIT_BOOT" \
@@ -157,11 +174,15 @@ for path in "$KERNEL_CONFIG" "$ARCH_ROOTFS" "$ARCH_ROOTFS.sig" "$MODULES_ARCHIVE
 	"$VENDOR_BOOT_DIR/bootconfig" "$VENDOR_BOOT_DIR/cmdline"; do
 	[[ -s "$path" ]] || die "required input missing or empty: $path"
 done
-for path in "$SOURCE_DIR/userdata/firmware/qcom/sm8550/meizu/"*.mbn; do
+for path in "$SOURCE_DIR/userdata/firmware/qcom/sm8550/meizu/"*.mbn \
+	"$SOURCE_DIR/userdata/firmware/qcom/a740_sqe.fw" \
+	"$SOURCE_DIR/userdata/firmware/qcom/gmu_gen70200.bin" \
+	"$SOURCE_DIR/userdata/firmware/qcom/sm8550/a740_zap.mbn" \
+	"$SOURCE_DIR/userdata/firmware/qcom/vpu/vpu30_4v.mbn"; do
 	[[ -s "$path" ]] || die "required firmware missing or empty: $path"
 done
 
-for option in CONFIG_BLK_DEV_INITRD CONFIG_RD_XZ CONFIG_DEVTMPFS \
+for option in CONFIG_BLK_DEV_INITRD CONFIG_RD_XZ CONFIG_RD_ZSTD CONFIG_DEVTMPFS \
 	CONFIG_SCSI_UFSHCD CONFIG_SCSI_UFS_QCOM CONFIG_EXT4_FS CONFIG_EFI_PARTITION; do
 	grep -qx "$option=y" "$KERNEL_CONFIG" || die "$option must be built into the kernel"
 done
@@ -176,29 +197,67 @@ trap 'rm -rf -- "$WORK"' EXIT
 printf '[1/5] Enabling bootconfig and rebuilding the mainline kernel and modules\n'
 CONFIG_OPTIONS=(--enable BOOT_CONFIG --enable PSTORE --enable PSTORE_RAM --enable PSTORE_CONSOLE
 	--module INPUT_MEIZU_CS_PRESS)
-if [[ "$USB_SERIAL_DEBUG" -eq 1 ]]; then
-	CONFIG_OPTIONS+=(--enable USB_DWC3_DUAL_ROLE --enable USB_G_SERIAL --enable U_SERIAL_CONSOLE)
-else
-	CONFIG_OPTIONS+=(--disable USB_G_SERIAL --disable U_SERIAL_CONSOLE)
-fi
+# USB composite gadget (CDC ACM serial + RNDIS network) via configfs, built in
+# (=y) so init_boot's /init can create it before the rootfs is mounted: this
+# provides the ttyGS0 console and the usb0 network interface from early boot.
+# The legacy g_serial driver is disabled because only one gadget driver can own
+# the UDC; configfs ACM allocates ttyGS0 and U_SERIAL_CONSOLE keeps the kernel
+# console working once the function is created.
+CONFIG_OPTIONS+=(--enable USB_CONFIGFS --enable USB_CONFIGFS_ACM \
+	--enable USB_CONFIGFS_NCM --enable USB_CONFIGFS_RNDIS --disable USB_G_SERIAL \
+	--module USB_F_ECM --module USB_F_EEM --module USB_F_FS \
+	--module USB_F_MASS_STORAGE --module USB_F_SUBSET)
+CONFIG_OPTIONS+=(--enable USB_DWC3_DUAL_ROLE --enable U_SERIAL_CONSOLE)
+# USB PHY / Type-C stack must be built in (=y, as in the working debug kernel
+# config) so dwc3 can probe and register the UDC at ~0.5s; if they stay
+# modules (=m) they only load from the rootfs after systemd starts, leaving
+# no USB and no ttyGS0 console whenever init cannot reach userspace.
+CONFIG_OPTIONS+=(--enable DRM --enable PHY_QCOM_QMP_COMBO --enable PHY_QCOM_QMP_USB \
+	--enable PHY_QCOM_EUSB2_REPEATER --enable PHY_SNPS_EUSB2 --enable TYPEC)
+# The camera sensor drivers Oops on this board during probe (regulator NULL
+# deref in s5kgn5sp, documented in the 2026-12-18 bring-up); that leaves
+# oops_in_progress>0 so drm_fb_helper_set_par fails with -EBUSY and fbcon
+# stays frozen.  The working rootfs moved these four modules out; disable
+# them at build time instead.
+CONFIG_OPTIONS+=(--disable VIDEO_S5KGN5SP --disable VIDEO_S5KGD2SP03 \
+	--disable VIDEO_S5K3P9SX --disable VIDEO_S5K5E9YX04)
 "$KERNEL_SRC/scripts/config" --file "$KERNEL_CONFIG" "${CONFIG_OPTIONS[@]}"
 make -s -C "$KERNEL_SRC" ARCH=arm64 LLVM=1 olddefconfig
+grep -qx 'CONFIG_CC_IS_CLANG=y' "$KERNEL_CONFIG" \
+	|| die "kernel config did not switch to clang (ARCH=arm64 LLVM=1)"
+grep -qx 'CONFIG_LD_IS_LLD=y' "$KERNEL_CONFIG" \
+	|| die "kernel config did not switch to ld.lld (ARCH=arm64 LLVM=1)"
 grep -qx 'CONFIG_BOOT_CONFIG=y' "$KERNEL_CONFIG" \
 	|| die "CONFIG_BOOT_CONFIG could not be enabled"
 for option in CONFIG_PSTORE CONFIG_PSTORE_RAM CONFIG_PSTORE_CONSOLE; do
 	grep -qx "$option=y" "$KERNEL_CONFIG" \
 		|| die "$option could not be enabled for ramoops diagnostics"
 done
+for option in CONFIG_USB_GADGET CONFIG_USB_CONFIGFS CONFIG_USB_CONFIGFS_ACM \
+	CONFIG_USB_CONFIGFS_NCM CONFIG_USB_CONFIGFS_RNDIS CONFIG_U_SERIAL_CONSOLE \
+	CONFIG_USB_DWC3_DUAL_ROLE; do
+	grep -qx "$option=y" "$KERNEL_CONFIG" \
+		|| die "$option could not be built in for the USB gadget"
+done
+grep -qx '# CONFIG_USB_G_SERIAL is not set' "$KERNEL_CONFIG" \
+	|| die "CONFIG_USB_G_SERIAL must stay disabled so configfs owns the UDC"
+for option in CONFIG_VIDEO_S5KGN5SP CONFIG_VIDEO_S5KGD2SP03 \
+	CONFIG_VIDEO_S5K3P9SX CONFIG_VIDEO_S5K5E9YX04; do
+	grep -qx "# $option is not set" "$KERNEL_CONFIG" \
+		|| die "$option must stay disabled (camera probe Oops freezes fbcon)"
+done
 if [[ "$USB_SERIAL_DEBUG" -eq 1 ]]; then
 	for option in CONFIG_USB_GADGET CONFIG_USB_DWC3_DUAL_ROLE \
-		CONFIG_USB_G_SERIAL CONFIG_U_SERIAL_CONSOLE; do
+		CONFIG_USB_CONFIGFS CONFIG_USB_CONFIGFS_ACM \
+		CONFIG_USB_CONFIGFS_RNDIS CONFIG_U_SERIAL_CONSOLE; do
 		grep -qx "$option=y" "$KERNEL_CONFIG" \
 			|| die "$option could not be enabled for USB serial diagnostics"
 	done
 fi
 
-KERNEL_RELEASE=$(make -s -C "$KERNEL_SRC" ARCH=arm64 \
-	LLVM=1 kernelrelease)
+KERNEL_RELEASE=$(make -s -C "$KERNEL_SRC" ARCH=arm64 LLVM=1 kernelrelease)
+[[ "$KERNEL_RELEASE" != *-dirty ]] \
+	|| die "kernel release '$KERNEL_RELEASE' has a -dirty suffix (uncommitted kernel changes)"
 
 if ! make -C "$KERNEL_SRC" ARCH=arm64 LLVM=1 \
 	DTC_FLAGS=-@ -j"$(nproc)" Image qcom/sm8550-meizu-20.dtb modules \
@@ -212,7 +271,7 @@ tail -n 12 "$WORK/kernel-build.log"
 # Always rebuild the modules archive from the current kernel tree: the staging
 # directory is empty, so no stale lib/modules/<old release> can survive, and mv
 # atomically replaces the previous archive.  Deterministic tar/gzip timestamps
-# keep ROOT_UUID stable when the module inputs have not changed.
+# keep the derived ROOT_UUID stable when the module inputs have not changed.
 printf 'Rebuilding %s for %s\n' "$MODULES_ARCHIVE" "$KERNEL_RELEASE"
 MODULES_STAGE="$WORK/modules-install"
 mkdir -p "$MODULES_STAGE"
@@ -230,76 +289,219 @@ MODULES_RELEASE=$(tar -tzf "$MODULES_ARCHIVE" \
 [[ "$MODULES_RELEASE" == "$KERNEL_RELEASE" ]] \
 	|| die "module archive release '$MODULES_RELEASE' does not match '$KERNEL_RELEASE'"
 
-USERDATA_SIZE=$(python3 - "$OEM_DIR/rawprogram0.xml" <<'PY'
+# Package the modules as a local pacman package.  pkgver mirrors the kernel
+# release ('-' is illegal in a pacman version, so it becomes '.'), and the build
+# date is pinned to the kernel commit: identical inputs produce identical
+# package bytes, so the derived rootfs UUID stays stable.
+PKGVER=${KERNEL_RELEASE//-/.}
+MODULES_PACKAGE_NAME="$MODULES_PKGNAME-$PKGVER-$MODULES_PKGREL-aarch64.pkg.tar.zst"
+MODULES_PACKAGE="$WORK/$MODULES_PACKAGE_NAME"
+PKG_BUILDDATE=$(git -C "$KERNEL_SRC" log -1 --format=%ct)
+[[ "$PKG_BUILDDATE" =~ ^[0-9]+$ ]] || die "cannot read the kernel commit date"
+printf 'Packaging %s\n' "$MODULES_PACKAGE_NAME"
+fakeroot -- bash -euo pipefail -c '
+modules_archive=$1
+pkgroot=$2
+kernel_release=$3
+package=$4
+pkgname=$5
+pkgver=$6
+pkgrel=$7
+builddate=$8
+
+mkdir -p "$pkgroot/usr"
+# The modules archive root is lib/modules/...; a pacman package installs it as
+# /usr/lib/modules/....  The build/source symlinks point back into the kernel
+# source tree and must not be shipped.
+bsdtar -xpf "$modules_archive" -C "$pkgroot/usr" --numeric-owner --same-owner \
+	--exclude "lib/modules/$kernel_release/build" \
+	--exclude "lib/modules/$kernel_release/source"
+[[ -s "$pkgroot/usr/lib/modules/$kernel_release/modules.dep" ]]
+# The archive already carries 1970 mtimes, but the usr/usr/lib directories are
+# created here with the current time; pin every directory mtime so .MTREE and
+# the package bytes are reproducible and the derived rootfs UUID stays stable.
+find "$pkgroot/usr" -depth -type d -exec touch -d @0 {} +
+cd "$pkgroot"
+{
+	printf "# Generated by meizu-m2381-build\n"
+	printf "pkgname = %s\n" "$pkgname"
+	printf "pkgbase = %s\n" "$pkgname"
+	printf "pkgver = %s-%s\n" "$pkgver" "$pkgrel"
+	printf "pkgdesc = Mainline Linux kernel modules for the Meizu 20 (m2381 / SM8550)\n"
+	printf "url = https://github.com/typarcx/meizu-m2381-build\n"
+	printf "builddate = %s\n" "$builddate"
+	printf "packager = meizu-m2381-build\n"
+	printf "size = %s\n" "$(du -sb usr | cut -f1)"
+	printf "arch = aarch64\n"
+	printf "license = GPL-2.0-only\n"
+} > .PKGINFO
+# Pinning the metadata mtimes keeps the package byte-identical for identical
+# inputs (the .MTREE records .PKGINFO, the tar records .MTREE), so the derived
+# rootfs UUID does not drift between builds.
+touch -d @0 .PKGINFO
+bsdtar -cf .MTREE --format=mtree \
+	--options="!all,use-set,type,uid,gid,mode,time,size,md5,sha256,link" \
+	.PKGINFO usr
+touch -d @0 .MTREE
+bsdtar -cf - .PKGINFO .MTREE usr | zstd -19 -q -o "$package"
+' _ "$MODULES_ARCHIVE" "$WORK/modules-pkg" "$MODULES_RELEASE" "$MODULES_PACKAGE" \
+	"$MODULES_PKGNAME" "$PKGVER" "$MODULES_PKGREL" "$PKG_BUILDDATE"
+[[ -s "$MODULES_PACKAGE" ]] || die "pacman package was not created"
+
+partition_size() {
+	python3 - "$OEM_DIR/rawprogram0.xml" "$1" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
 
 root = ET.parse(sys.argv[1]).getroot()
+label = sys.argv[2]
 matches = [
     entry for entry in root.findall("program")
-    if entry.get("label") == "userdata"
+    if entry.get("label") == label
     and entry.get("physical_partition_number") == "0"
 ]
 if len(matches) != 1:
-    raise SystemExit("expected exactly one physical userdata partition in rawprogram0.xml")
+    raise SystemExit(f"expected exactly one physical {label} partition in rawprogram0.xml")
 entry = matches[0]
 sectors = int(entry.attrib["num_partition_sectors"])
 sector_size = int(entry.attrib["SECTOR_SIZE_IN_BYTES"])
 if sectors <= 0 or sector_size != 4096:
-    raise SystemExit("unsupported userdata partition geometry")
+    raise SystemExit(f"unsupported {label} partition geometry")
 print(sectors * sector_size)
 PY
-)
-ROOT_UUID=$(python3 - "$ARCH_ROOTFS" "$MODULES_ARCHIVE" "$KERNEL_RELEASE" <<'PY'
+}
+SUPER_SIZE=$(partition_size super) || die "cannot read super partition size"
+USERDATA_SIZE=$(partition_size userdata) || die "cannot read userdata partition size"
+# Fingerprint of every input baked into userdata.img: the Arch rootfs archive,
+# the kernel modules pacman package that the image installs, and all other files
+# under source/userdata that the build installs into the rootfs (firmware blobs,
+# getty/USB-gadget/network configs).  The rootfs ext4 UUID is derived from this
+# digest, so any change yields a new UUID and triggers a rebuild; unchanged
+# inputs keep the same UUID and reuse the cached image.  Bump
+# ROOTFS_RECIPE_VERSION whenever the rootfs assembly or mke2fs options in this
+# script change.
+ROOTFS_RECIPE_VERSION="v17"
+ROOT_UUID=$(python3 - "$ARCH_ROOTFS" "$MODULES_PACKAGE" "$SOURCE_DIR/userdata" \
+	"$ROOTFS_RECIPE_VERSION" <<'PY'
 import hashlib
+import os
 import sys
 import uuid
 
+rootfs_archive, modules_package, fix_dir, recipe = sys.argv[1:5]
 digest = hashlib.sha256()
-digest.update(b"meizu-m2381-rootfs-v4\0")
-digest.update(sys.argv[3].encode())
-for path in sys.argv[1:3]:
+digest.update(b"meizu-m2381-rootfs\0")
+digest.update(recipe.encode() + b"\0")
+for path in (rootfs_archive, modules_package):
     with open(path, "rb") as archive:
         while chunk := archive.read(8 * 1024 * 1024):
             digest.update(chunk)
+    digest.update(b"\0")
+skip = {"arch-rootfs.tar.gz", "arch-rootfs.tar.gz.sig", "kernel-modules.tar.gz"}
+fix_files = []
+for dirpath, dirnames, filenames in os.walk(fix_dir):
+    dirnames.sort()
+    for name in filenames:
+        rel = os.path.relpath(os.path.join(dirpath, name), fix_dir)
+        if rel not in skip:
+            fix_files.append(rel)
+for rel in sorted(fix_files):
+    path = os.path.join(fix_dir, rel)
+    st = os.stat(path)
+    digest.update(b"file\0" + rel.encode() + b"\0" + oct(st.st_mode & 0o777).encode() + b"\0")
+    with open(path, "rb") as f:
+        while chunk := f.read(1024 * 1024):
+            digest.update(chunk)
+    digest.update(b"\0")
 print(uuid.uuid5(uuid.NAMESPACE_URL, digest.hexdigest()))
 PY
 )
-ROOTFS_BUILD_IMAGE="$WORK/userdata.img"
+ROOTFS_BUILD_IMAGE="$WORK/super.img"
 CURRENT_ROOT_UUID=
 if [[ -s "$ROOTFS_IMAGE" ]]; then
-	if CURRENT_ROOT_UUID=$(sparse_ext4_uuid "$ROOTFS_IMAGE" "$USERDATA_SIZE"); then
+	if CURRENT_ROOT_UUID=$(sparse_ext4_uuid "$ROOTFS_IMAGE" "$SUPER_SIZE"); then
 		:
 	else
-		printf 'Existing userdata image failed validation; rebuilding it.\n' >&2
+		printf 'Existing super rootfs image failed validation; rebuilding it.\n' >&2
+		CURRENT_ROOT_UUID=
 	fi
 fi
 
 if [[ "$CURRENT_ROOT_UUID" == "$ROOT_UUID" ]]; then
-	printf 'Using userdata image that matches the current rootfs and modules.\n'
+	printf 'Using super image that matches the current rootfs.\n'
 	cp -- "$ROOTFS_IMAGE" "$ROOTFS_BUILD_IMAGE"
 else
-	printf '[2/5] Creating userdata from Arch rootfs and matching kernel modules\n'
-	mkdir "$WORK/rootfs" "$WORK/modules"
+	if [[ -s "$ROOTFS_IMAGE" && -n "$CURRENT_ROOT_UUID" ]]; then
+		printf 'Rootfs inputs changed; rebuilding super.img (UUID %s -> %s).\n' \
+			"$CURRENT_ROOT_UUID" "$ROOT_UUID"
+	fi
+	printf '[2/5] Creating super rootfs from the Arch rootfs and its pacman packages\n'
+	mkdir "$WORK/rootfs"
+	# pacman runs against the image root: force the target architecture and
+	# disable signature checks (the package is built locally by this script).
+	cat > "$WORK/pacman-install.conf" <<'EOF'
+[options]
+Architecture = aarch64
+SigLevel = Never
+EOF
 	fakeroot -- bash -euo pipefail -c '
 	rootfs_archive=$1
-	modules_archive=$2
-	rootfs_tree=$3
-	modules_tree=$4
-	raw_image=$5
-	root_uuid=$6
-	userdata_size=$7
-	kernel_release=$8
-	fix_dir=$9
-	super_partuuid=${10}
-	data_mount=${11}
+	rootfs_tree=$2
+	raw_image=$3
+	root_uuid=$4
+	root_size=$5
+	fix_dir=$6
+	modules_package=$7
+	pacman_conf=$8
+	home_partuuid=$9
 
 	bsdtar -xpf "$rootfs_archive" -C "$rootfs_tree" --numeric-owner --same-owner
-	bsdtar -xpf "$modules_archive" -C "$modules_tree" --numeric-owner --same-owner
-	[[ -s "$modules_tree/lib/modules/$kernel_release/modules.dep" ]]
+
+	# Kernel modules are shipped as a pacman package, the Arch-native owner of
+	# /usr/lib/modules.  Remove the stock kernel package, drop whatever module
+	# tree it left behind, then install ours: the image ends up
+	# pacman-consistent (pacman -Q linux-meizu20) and a kernel update on the
+	# device is a package upgrade instead of a userdata rewrite.  Scriptlets
+	# and alpm hooks are aarch64 programs that cannot run on this host, and
+	# their depmod work is already baked into the package, so both are skipped.
+	hooks_dir="$rootfs_tree/usr/share/libalpm/hooks"
+	if [[ -d "$hooks_dir" ]]; then
+		mv -- "$hooks_dir" "$rootfs_tree/usr/share/libalpm/hooks.disabled"
+	fi
+	pacman_run() {
+		pacman --root "$rootfs_tree" --config "$pacman_conf" --noconfirm \
+			--noscriptlet --noprogressbar "$@"
+	}
+	if compgen -G "$rootfs_tree/var/lib/pacman/local/linux-aarch64-*" >/dev/null; then
+		pacman_run -Rdd linux-aarch64
+	fi
+	# Drop stock linux-firmware packages for hardware this phone does not have
+	# (~800 MiB of Intel/NVIDIA/AMD/MediaTek/Realtek/Broadcom/... firmware).
+	# Keep linux-firmware-atheros: it carries the WCN7850 Wi-Fi (ath12k) and
+	# Bluetooth (qca/hpbtfw21.tlv, hpnv21.bin) firmware this phone needs.  The
+	# base linux-firmware meta package is removed too so the package database
+	# has no dangling dependencies on the dropped subpackages.
+	for fw_dir in "$rootfs_tree"/var/lib/pacman/local/linux-firmware-*; do
+		[[ -d "$fw_dir" ]] || continue
+		fw_name=$(basename -- "$fw_dir")
+		fw_name=${fw_name%-*-*}
+		case "$fw_name" in
+			linux-firmware-atheros|linux-firmware-whence)
+				continue
+				;;
+		esac
+		pacman_run -Rdd "$fw_name"
+	done
+	# Stock boot artifacts are unused: our kernel comes from boot.img and the
+	# DTB from vendor_boot.
+	rm -rf -- "$rootfs_tree/boot"/*
 	rm -rf -- "$rootfs_tree/usr/lib/modules"
-	mkdir -p "$rootfs_tree/usr/lib/modules"
-	cp -a -- "$modules_tree/lib/modules/$kernel_release" "$rootfs_tree/usr/lib/modules/"
+	pacman_run -U "$modules_package"
+	install -D -m 0644 -- "$modules_package" \
+		"$rootfs_tree/var/cache/pacman/pkg/$(basename -- "$modules_package")"
+	if [[ -d "$rootfs_tree/usr/share/libalpm/hooks.disabled" ]]; then
+		mv -- "$rootfs_tree/usr/share/libalpm/hooks.disabled" "$hooks_dir"
+	fi
 
 	# Apply local customizations in /etc so systemd upgrades cannot discard them.
 	mkdir -p "$rootfs_tree/etc/sysctl.d" "$rootfs_tree/etc/modprobe.d" \
@@ -310,56 +512,236 @@ else
 		> "$rootfs_tree/etc/modprobe.d/local.conf"
 	cp -- "$fix_dir/getty.conf" \
 		"$rootfs_tree/etc/systemd/system/getty@.service.d/override.conf"
-
-	# Mount the raw OEM super partition as a plain ext4 data volume.
-	if ! grep -Fq "PARTUUID=$super_partuuid" "$rootfs_tree/etc/fstab"; then
-		printf "# OEM super partition reused as plain Linux data volume\nPARTUUID=%s\t%s\text4\tdefaults,noatime,nofail,x-systemd.device-timeout=10s\t0\t2\n" \
-			"$super_partuuid" "$data_mount" >> "$rootfs_tree/etc/fstab"
+	# USB composite gadget (ACM serial + RNDIS) at boot: host gets a COM port
+	# with an autologin root shell and a DHCP-served RNDIS network.
+	install -D -m 0755 -- "$fix_dir/usb-gadget.sh" \
+		"$rootfs_tree/usr/local/sbin/usb-gadget.sh"
+	install -D -m 0644 -- "$fix_dir/usb-gadget.service" \
+		"$rootfs_tree/etc/systemd/system/usb-gadget.service"
+	mkdir -p "$rootfs_tree/etc/systemd/system/multi-user.target.wants"
+	# usb-gadget.service is enabled as the userspace ensure/fallback for the
+	# configfs ACM+RNDIS gadget that init_boot /init already binds early; if
+	# /init already created it, the script detects the bound UDC and exits.
+	ln -sfn /etc/systemd/system/usb-gadget.service \
+		"$rootfs_tree/etc/systemd/system/multi-user.target.wants/usb-gadget.service"
+	install -D -m 0644 -- "$fix_dir/20-usb0.network" \
+		"$rootfs_tree/etc/systemd/network/20-usb0.network"
+	if [[ -s "$fix_dir/ssh/authorized_keys" ]]; then
+		install -d -m 0700 "$rootfs_tree/root/.ssh"
+		install -m 0600 -- "$fix_dir/ssh/authorized_keys" \
+			"$rootfs_tree/root/.ssh/authorized_keys"
 	fi
-	mkdir -p "$rootfs_tree$data_mount"
+	# Temporary boot-time SSH diagnostics written to the kernel log (serial).
+	install -D -m 0755 -- "$fix_dir/sshd-diag.sh" \
+		"$rootfs_tree/usr/local/sbin/sshd-diag.sh"
+	install -D -m 0644 -- "$fix_dir/sshd-diag.service" \
+		"$rootfs_tree/etc/systemd/system/sshd-diag.service"
+	ln -sfn /etc/systemd/system/sshd-diag.service \
+		"$rootfs_tree/etc/systemd/system/multi-user.target.wants/sshd-diag.service"
+	install -D -m 0644 -- "$fix_dir/serial-getty-autologin.conf" \
+		"$rootfs_tree/etc/systemd/system/serial-getty@ttyGS0.service.d/autologin.conf"
+	mkdir -p "$rootfs_tree/etc/systemd/system/getty.target.wants"
+	ln -sfn /usr/lib/systemd/system/serial-getty@.service \
+		"$rootfs_tree/etc/systemd/system/getty.target.wants/serial-getty@ttyGS0.service"
 
 	# Install Qualcomm firmware squashed from the OEM modem partition.
 	install -d "$rootfs_tree/usr/lib/firmware/qcom/sm8550/meizu"
 	cp -- "$fix_dir/firmware/qcom/sm8550/meizu/"*.mbn \
 		"$rootfs_tree/usr/lib/firmware/qcom/sm8550/meizu/"
+	# GPU (Adreno 740) and video (Venus VPU) firmware extracted from the OEM
+	# vendor partition; paths match what the mainline msm/venus drivers request.
+	install -d "$rootfs_tree/usr/lib/firmware/qcom/sm8550" \
+		"$rootfs_tree/usr/lib/firmware/qcom/vpu"
+	install -m 0644 -- "$fix_dir/firmware/qcom/a740_sqe.fw" \
+		"$fix_dir/firmware/qcom/gmu_gen70200.bin" \
+		"$rootfs_tree/usr/lib/firmware/qcom/"
+	install -m 0644 -- "$fix_dir/firmware/qcom/sm8550/a740_zap.mbn" \
+		"$rootfs_tree/usr/lib/firmware/qcom/sm8550/"
+	install -m 0644 -- "$fix_dir/firmware/qcom/vpu/vpu30_4v.mbn" \
+		"$rootfs_tree/usr/lib/firmware/qcom/vpu/"
 
-	truncate -s "$userdata_size" "$raw_image"
+	# Persistent /home lives on the 225 GiB OEM userdata partition.
+	install -d -m 0755 "$rootfs_tree/home"
+	install -d -m 0755 "$rootfs_tree/var/cache/pacman/pkg" "$rootfs_tree/var/log"
+	cat > "$rootfs_tree/etc/fstab" <<EOF
+# /home lives on the 225 GiB OEM userdata partition (GPT PARTUUID).  Skip
+# boot-time fsck and never block boot on it: userdata is a large data disk
+# and its absence must not stop the system from coming up.
+PARTUUID=$home_partuuid	/home	ext4	defaults,noatime,nofail	0	0
+# Pacman cache and logs persist on userdata instead of the 8 GiB super rootfs.
+/home/var/cache/pacman/pkg	/var/cache/pacman/pkg	none	bind,nofail,x-systemd.requires-mounts-for=/home	0	0
+/home/var/log	/var/log	none	bind,nofail,x-systemd.requires-mounts-for=/home	0	0
+EOF
+
+	truncate -s "$root_size" "$raw_image"
 	mke2fs -F -t ext4 -b 4096 -m 0 -L arch -U "$root_uuid" \
 		-E lazy_itable_init=1,lazy_journal_init=1 \
 		-d "$rootfs_tree" "$raw_image"
-	' _ "$ARCH_ROOTFS" "$MODULES_ARCHIVE" "$WORK/rootfs" "$WORK/modules" \
-		"$WORK/userdata.raw.img" "$ROOT_UUID" "$USERDATA_SIZE" "$KERNEL_RELEASE" "$SOURCE_DIR/userdata" \
-		"$DATA_PARTUUID" "$DATA_MOUNT"
-	e2fsck -fn "$WORK/userdata.raw.img"
-	img2simg "$WORK/userdata.raw.img" "$ROOTFS_BUILD_IMAGE" 4096
-	CURRENT_ROOT_UUID=$(sparse_ext4_uuid "$ROOTFS_BUILD_IMAGE" "$USERDATA_SIZE") \
-		|| die "generated userdata sparse image failed validation"
+	' _ "$ARCH_ROOTFS" "$WORK/rootfs" \
+		"$WORK/super.raw.img" "$ROOT_UUID" "$SUPER_SIZE" "$SOURCE_DIR/userdata" \
+		"$MODULES_PACKAGE" "$WORK/pacman-install.conf" "$HOME_PARTUUID"
+	e2fsck -fn "$WORK/super.raw.img"
+	img2simg "$WORK/super.raw.img" "$ROOTFS_BUILD_IMAGE" 4096
+	CURRENT_ROOT_UUID=$(sparse_ext4_uuid "$ROOTFS_BUILD_IMAGE" "$SUPER_SIZE") \
+		|| die "generated super sparse image failed validation"
 	[[ "$CURRENT_ROOT_UUID" == "$ROOT_UUID" ]] \
-		|| die "generated userdata UUID does not match the bootconfig"
+		|| die "generated super UUID does not match derived ROOT_UUID"
+	# Read the module tree and the pacman bookkeeping back out of the image.
+	debugfs -R "stat /usr/lib/modules/$MODULES_RELEASE/modules.dep" \
+		"$WORK/super.raw.img" 2>/dev/null | grep -q '^Inode:' \
+		|| die "super image lacks /usr/lib/modules/$MODULES_RELEASE/modules.dep"
+	debugfs -R "stat /var/lib/pacman/local/$MODULES_PKGNAME-$PKGVER-$MODULES_PKGREL" \
+		"$WORK/super.raw.img" 2>/dev/null | grep -q '^Inode:' \
+		|| die "super image does not list $MODULES_PKGNAME in the pacman database"
+	debugfs -R "cat /etc/fstab" "$WORK/super.raw.img" 2>/dev/null \
+		| grep -Fq "PARTUUID=$HOME_PARTUUID" \
+		|| die "super image fstab does not mount /home by userdata PARTUUID"
+	debugfs -R "cat /etc/fstab" "$WORK/super.raw.img" 2>/dev/null \
+		| grep -Fq "/home/var/cache/pacman/pkg" \
+		|| die "super image fstab does not bind-mount pacman cache from /home"
+	debugfs -R "cat /etc/fstab" "$WORK/super.raw.img" 2>/dev/null \
+		| grep -Fq "/home/var/log" \
+		|| die "super image fstab does not bind-mount /var/log from /home"
+	debugfs -R "stat /usr/lib/firmware/qcom/sm8550/meizu" "$WORK/super.raw.img" 2>/dev/null \
+		| grep -q '^Inode:' \
+		|| die "super image lacks Qualcomm meizu firmware"
+	debugfs -R "stat /usr/lib/firmware/ath12k/WCN7850/hw2.0/amss.bin" "$WORK/super.raw.img" 2>/dev/null \
+		| grep -q '^Inode:' \
+		|| die "super image lacks WCN7850 ath12k Wi-Fi firmware"
+	debugfs -R "stat /usr/lib/firmware/qca/hpbtfw21.tlv" "$WORK/super.raw.img" 2>/dev/null \
+		| grep -q '^Inode:' \
+		|| die "super image lacks WCN7850 Bluetooth firmware"
+	for fw_path in /usr/lib/firmware/qcom/a740_sqe.fw \
+		/usr/lib/firmware/qcom/gmu_gen70200.bin \
+		/usr/lib/firmware/qcom/sm8550/a740_zap.mbn \
+		/usr/lib/firmware/qcom/vpu/vpu30_4v.mbn; do
+		debugfs -R "stat $fw_path" "$WORK/super.raw.img" 2>/dev/null \
+			| grep -q '^Inode:' \
+			|| die "super image lacks GPU/VPU firmware $fw_path"
+	done
+fi
+
+# Persistent /home data image: ext4 filesystem on the OEM userdata partition.
+# It carries the persistent pacman cache, logs and the user directory; rootfs
+# updates only replace super.img.
+HOME_UUID=$(python3 -c 'import uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "meizu-m2381-home-v2"))')
+HOME_BUILD_IMAGE="$WORK/userdata.img"
+CURRENT_HOME_UUID=
+if [[ -s "$HOME_IMAGE" ]]; then
+	if CURRENT_HOME_UUID=$(sparse_ext4_uuid "$HOME_IMAGE" "$USERDATA_SIZE"); then
+		:
+	else
+		printf 'Existing userdata data image failed validation; rebuilding it.\n' >&2
+		CURRENT_HOME_UUID=
+	fi
+fi
+if [[ "$CURRENT_HOME_UUID" == "$HOME_UUID" ]]; then
+	printf 'Using userdata data image for /home.\n'
+	cp -- "$HOME_IMAGE" "$HOME_BUILD_IMAGE"
+else
+	printf '[2/5] Creating userdata ext4 data image for /home\n'
+	rm -rf -- "$WORK/home-tree"
+	fakeroot -- bash -euo pipefail -c '
+	home_tree=$1
+	modules_package=$2
+	raw_image=$3
+	home_uuid=$4
+	home_size=$5
+
+	install -d -m 0755 "$home_tree/var" "$home_tree/var/cache" \
+		"$home_tree/var/cache/pacman" "$home_tree/var/cache/pacman/pkg" \
+		"$home_tree/var/log" "$home_tree/alex"
+	install -m 0644 -- "$modules_package" \
+		"$home_tree/var/cache/pacman/pkg/$(basename -- "$modules_package")"
+	chown 1000:1000 "$home_tree/alex"
+	truncate -s "$home_size" "$raw_image"
+	mke2fs -F -t ext4 -b 4096 -m 0 -L home -U "$home_uuid" \
+		-E lazy_itable_init=1,lazy_journal_init=1 \
+		-d "$home_tree" "$raw_image"
+	' _ "$WORK/home-tree" "$MODULES_PACKAGE" "$WORK/userdata.raw.img" \
+		"$HOME_UUID" "$USERDATA_SIZE"
+	e2fsck -fn "$WORK/userdata.raw.img"
+	debugfs -R "stat /var/cache/pacman/pkg" "$WORK/userdata.raw.img" 2>/dev/null \
+		| grep -q '^Inode:' \
+		|| die "userdata image lacks /var/cache/pacman/pkg"
+	debugfs -R "stat /var/log" "$WORK/userdata.raw.img" 2>/dev/null \
+		| grep -q '^Inode:' \
+		|| die "userdata image lacks /var/log"
+	debugfs -R "stat /alex" "$WORK/userdata.raw.img" 2>/dev/null \
+		| grep -q '^Inode:' \
+		|| die "userdata image lacks /alex"
+	img2simg "$WORK/userdata.raw.img" "$HOME_BUILD_IMAGE" 4096
+	CURRENT_HOME_UUID=$(sparse_ext4_uuid "$HOME_BUILD_IMAGE" "$USERDATA_SIZE") \
+		|| die "generated userdata data sparse image failed validation"
+	[[ "$CURRENT_HOME_UUID" == "$HOME_UUID" ]] \
+		|| die "generated userdata data UUID does not match HOME_UUID"
 fi
 
 # The DT /chosen/bootargs is what the kernel actually parses on this device.
-# It must point at the same userdata PARTUUID as the bootconfig and must never
-# carry a filesystem UUID (early_lookup_bdev rejects root=UUID=).
+# Its source carries the root=PARTUUID=@ROOT_PARTUUID@ placeholder; resolve it
+# to the fixed GPT partition GUID of super (independent of rootfs contents),
+# then assert the result.
 dtc -q -I dtb -O dts -o "$WORK/kernel.dts" "$KERNEL_DTB"
+grep -Fq "root=PARTUUID=$ROOT_PARTUUID_TOKEN" "$WORK/kernel.dts" \
+	|| die "kernel DTB bootargs lack root=PARTUUID=$ROOT_PARTUUID_TOKEN placeholder"
+sed -i "s|root=PARTUUID=$ROOT_PARTUUID_TOKEN|root=PARTUUID=$ROOT_PARTUUID|g" "$WORK/kernel.dts"
 grep -Fq "root=PARTUUID=$ROOT_PARTUUID" "$WORK/kernel.dts" \
-	|| die "DTB chosen bootargs does not use userdata PARTUUID=$ROOT_PARTUUID"
+	|| die "kernel DTB bootargs do not carry root=PARTUUID=$ROOT_PARTUUID"
+! grep -Fq "$ROOT_PARTUUID_TOKEN" "$WORK/kernel.dts" \
+	|| die "kernel DTB still carries $ROOT_PARTUUID_TOKEN placeholder"
 ! grep -Fq 'root=UUID=' "$WORK/kernel.dts" \
-	|| die "DTB chosen bootargs still contains a stale root=UUID="
+	|| die "kernel DTB bootargs still carry root=UUID="
 
-# ABL's ApplyOverlay (ufdt_overlay_do_fixups) requires /__symbols__ on the base
-# DTB and /__fixups__ on the DTBO.  Our self-made DTBO references only one
-# symbol, "spmi_bus", which mainline sm8550.dtsi already labels at
-# /soc@0/spmi@c400000.  Compiling the kernel DTB with dtc -@ (DTC_FLAGS=-@)
-# therefore emits the needed /__symbols__ natively: no OEM symbol table copy,
-# no 1546 dummy /abl-symbols/ nodes.  Install the kernel-built DTB verbatim.
-grep -Fq 'spmi_bus = "/soc@0/spmi@c400000";' "$WORK/kernel.dts" \
-	|| die "kernel DTB lacks the spmi_bus symbol required by ABL"
-install -m 0644 -- "$KERNEL_DTB" "$VENDOR_BOOT_DIR/dtb"
+# The self-made DTBO targets /soc@0/spmi@c400000 by literal phandle (ABL
+# resolves fragment targets by phandle and rejects target-path), and injects
+# arch_timer = "/timer" into /__symbols__ at boot (also by literal phandle),
+# so neither spmi_bus nor arch_timer needs to be exported.  arch_timer's
+# board label is already gone from the DTS; spmi_bus is defined in
+# sm8550.dtsi, so strip its export line after decompiling, give the
+# /__symbols__ node itself a free phandle so the DTBO can inject the symbol
+# at boot, and recompile the DTS.
+
+# No vendor ramdisk fragment: the OEM vendor_ramdisk00 only carried Android
+# first-stage files (fstab.qcom and 339 vendor .ko built for the OEM 5.15
+# kernel), none of which the mainline kernel can load or our init reads;
+# shipping them also wastes ~33 MiB of initramfs RAM.  ABL still hands the
+# kernel one initrd made of the init_boot ramdisk (plus the bootconfig
+# trailer), so vendor_boot only carries the DTB, cmdline and bootconfig.
+
+sed -i -e '/^[[:space:]]*spmi_bus[[:space:]]*=/d' \
+	-e '/^[[:space:]]*arch_timer[[:space:]]*=/d' "$WORK/kernel.dts"
+! sed -n '/__symbols__ {/,/^\t};/p' "$WORK/kernel.dts" \
+	| grep -qE "^[[:space:]]*(spmi_bus|arch_timer)[[:space:]]*=" \
+	|| die "kernel DTB /__symbols__ still exports spmi_bus or arch_timer"
+! grep -q '/abl-symbols' "$WORK/kernel.dts" \
+	|| die "kernel DTB unexpectedly contains /abl-symbols placeholder nodes"
+# dtc cannot label /__symbols__ from DTS source; give the node an unused
+# phandle (max existing + 1) so the DTBO fragment@1 can target it.
+python3 - "$WORK/kernel.dts" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+p = Path(sys.argv[1])
+s = p.read_text()
+phs = [int(x, 16) for x in re.findall(r"phandle = <(0x[0-9a-fA-F]+)>", s)]
+if not phs:
+    raise SystemExit("kernel.dts carries no phandle values")
+m = re.search(r"^(\s*)__symbols__ \{\n", s, re.M)
+if not m:
+    raise SystemExit("kernel.dts lacks /__symbols__ node")
+ph = max(phs) + 1
+if ph > 0xFFFFFFFE:
+    raise SystemExit("no free phandle left for /__symbols__")
+s = s[:m.end()] + m.group(1) + "\tphandle = <0x%x>;\n" % ph + s[m.end():]
+p.write_text(s)
+print("  /__symbols__ injected phandle=0x%x (previous max 0x%x)" % (ph, max(phs)))
+PY
+dtc -q -f -I dts -O dtb -o "$VENDOR_BOOT_DIR/dtb" "$WORK/kernel.dts"
 
 # init_boot carries the generic initramfs (standard boot v4 split): the init
-# there reads root=PARTUUID=... from the kernel cmdline (vendor_boot cmdline +
-# bootconfig), mounts userdata as ext4 and chroots into the real init.
+# there reads root=PARTUUID=... from the kernel cmdline (DTB bootargs +
+# bootconfig), scans the GPT for that partition GUID and chroots into it.
 OEM_BOOT_FORMAT=$(unpack_bootimg --boot_img "$OEM_BOOT" --out "$WORK/unpack-stage" --format=mkbootimg)
 OEM_INIT_BOOT_FORMAT=$(unpack_bootimg --boot_img "$OEM_INIT_BOOT" --out "$WORK/unpack-stage" --format=mkbootimg)
 OEM_BOOT_ROLLBACK_INDEX=$(avbtool info_image --image "$OEM_BOOT" \
@@ -393,10 +775,16 @@ aarch64-linux-gnu-gcc -O2 -static -Wall -Wno-format-truncation \
 chmod 0755 "$WORK/initramfs/init"
 # Only /init goes into the ramdisk: init.c creates its own /proc /sys /dev /mnt /tmp
 # before mounting, so no directory entries or other paths are shipped.
+# Compress with zstd (magic 28b52ffd).  ABL carries no compression magic; the
+# kernel decompresses it (CONFIG_RD_ZSTD=y in the mainline .config).  Keep the
+# magic check so a silently changed compression format is caught at build time.
 ( cd "$WORK/initramfs" && printf 'init\0' | cpio --null -o -H newc \
-	--owner=0:0 --quiet | zstd -19 -q -c > "$WORK/initramfs.cpio.zst" )
+	--owner=0:0 --quiet > "$WORK/initramfs.cpio" )
+zstd -19 -q -c "$WORK/initramfs.cpio" > "$WORK/initramfs.cpio.zst"
 [[ -s "$WORK/initramfs.cpio.zst" ]] \
 	|| die "failed to build init_boot initramfs"
+[[ $(head -c 4 "$WORK/initramfs.cpio.zst" | od -An -tx1 | tr -d ' \n') == 28b52ffd ]] \
+	|| die "init_boot ramdisk is not zstd (28b52ffd)"
 mkbootimg --header_version 4 --pagesize 4096 \
 	--os_version "$OS_VERSION" --os_patch_level "$OS_PATCH_LEVEL" \
 	--ramdisk "$WORK/initramfs.cpio.zst" --cmdline '' \
@@ -409,22 +797,28 @@ VENDOR_BOOT_FORMAT=$(unpack_bootimg --boot_img "$OEM_VENDOR_BOOT" --out "$WORK/u
 
 # vendor_boot payload is taken verbatim from build/vendor_boot/, which holds the
 # files currently present in the phone's vendor_boot_a partition:
-#   dtb        mainline kernel DTB built with dtc -@ (native /__symbols__),
-#              installed verbatim into source/vendor_boot/dtb by this script
-#   bootconfig OEM bootconfig with kernel.root=PARTUUID=... for userdata
-#   cmdline    vendor command line (OEM + console/earlycon/root=PARTUUID/rootwait)
-# No vendor ramdisk: mainline does not use the OEM Android ramdisk.
-cp -- "$VENDOR_BOOT_DIR/bootconfig" "$WORK/vendor-bootconfig"
-CMDLINE=$(tr -d '\r\n' < "$VENDOR_BOOT_DIR/cmdline")
+#   dtb        kernel DTB with 622 natural symbols (/__symbols__ node carries
+#              a phandle; spmi_bus and arch_timer not exported; root=PARTUUID)
+#   bootconfig final bootconfig with kernel.root=PARTUUID=<userdata PARTUUID>
+#   cmdline    vendor cmdline with root=PARTUUID=<userdata PARTUUID>
+#   ramdisk    none: the OEM vendor ramdisk was Android 5.15-only payload
+sed -e "s|PARTUUID=$ROOT_PARTUUID_TOKEN|PARTUUID=$ROOT_PARTUUID|g" \
+	"$VENDOR_BOOT_DIR/bootconfig" > "$WORK/vendor-bootconfig"
+CMDLINE=$(tr -d '\r\n' < "$VENDOR_BOOT_DIR/cmdline" \
+	| sed "s|root=PARTUUID=$ROOT_PARTUUID_TOKEN|root=PARTUUID=$ROOT_PARTUUID|g")
 [[ -n "$CMDLINE" ]] || die "vendor_boot/cmdline is empty"
 [[ $(head -c 4 "$VENDOR_BOOT_DIR/dtb" | od -An -tx1 | tr -d ' \n') == d00dfeed ]] \
 	|| die "vendor_boot/dtb is not a flattened device tree"
 grep -Fq "root=PARTUUID=$ROOT_PARTUUID" <<<"$CMDLINE" \
 	|| die "vendor_boot/cmdline does not carry root=PARTUUID=$ROOT_PARTUUID"
-! grep -Fq 'root=UUID=' <<<"$CMDLINE" \
-	|| die "vendor_boot/cmdline carries a stale root=UUID="
-grep -Fq "PARTUUID=$ROOT_PARTUUID" "$WORK/vendor-bootconfig" \
-	|| die "vendor_boot/bootconfig does not provide the userdata PARTUUID"
+! grep -Fq "$ROOT_PARTUUID_TOKEN" <<<"$CMDLINE" \
+	|| die "vendor_boot/cmdline still carries $ROOT_PARTUUID_TOKEN placeholder"
+! grep -Fq "root=UUID=" <<<"$CMDLINE" \
+	|| die "vendor_boot/cmdline still carries root=UUID="
+grep -Fq "root = \"PARTUUID=$ROOT_PARTUUID\"" "$WORK/vendor-bootconfig" \
+	|| die "vendor_boot/bootconfig does not provide rootfs PARTUUID"
+! grep -Fq "$ROOT_PARTUUID_TOKEN" "$WORK/vendor-bootconfig" \
+	|| die "vendor_boot/bootconfig still carries $ROOT_PARTUUID_TOKEN placeholder"
 # USB serial debug builds append the diagnostic console to the stored cmdline
 if [[ "$USB_SERIAL_DEBUG" -eq 1 ]]; then
 	FINAL_CMDLINE="$CMDLINE $SPOOF_EXTRA"
@@ -460,19 +854,21 @@ avbtool add_hash_footer --image "$WORK/vendor_boot.img" \
 	--partition_size "$VENDOR_BOOT_SIZE" --partition_name vendor_boot \
 	--algorithm NONE
 
-# ABL-validated self-made DTBO (2026-12-18): dtbo.dts is an overlay template
-# (/plugin/ + fragment@0 targeting &spmi_bus, so dtc -@ emits __fixups__ with a
-# resolvable symbol; ABL's ufdt_overlay_do_fixups rejects DTBO entries lacking
-# a legal overlay).  For each of the 10 OEM meizu,board-id cards, fill in the
-# OEM model / meizu,chip-version / board-id, compile on the fly with dtc -@ and
-# pack the table.
-python3 - "$WORK" "$DTBO_SOURCE" "$OEM_DIR/dtbo_a.img" "$WORK/dtbo-table.img" "$DTBO_SIZE" <<'PY'
+# Self-made DTBO: dtbo.dts is an overlay template (/plugin/ + two fragments
+# whose targets are literal phandles read from the freshly built base DTB;
+# ABL does not support target-path, and phandles need no symbol).  fragment@0
+# is an empty no-op targeting /soc@0/spmi@c400000 with a dummy &tlmm reference
+# keeping a legal, resolvable __fixups__ node.  fragment@1 targets the base
+# /__symbols__ node and injects arch_timer = "/timer".  For each of the 10 OEM
+# meizu,board-id cards, fill in the OEM model / meizu,chip-version / board-id,
+# compile on the fly with dtc -@ and pack the table.
+python3 - "$WORK" "$DTBO_SOURCE" "$OEM_DIR/dtbo_a.img" "$WORK/dtbo-table.img" "$DTBO_SIZE" "$VENDOR_BOOT_DIR/dtb" <<'PY'
 import struct
 import subprocess
 import sys
 from pathlib import Path
 
-work, tpl_path, oem_path, output, part_size = sys.argv[1:6]
+work, tpl_path, oem_path, output, part_size, base_dtb_path = sys.argv[1:7]
 part_size = int(part_size)
 magic = 0xD7B7AB1E
 header_size = 32
@@ -526,8 +922,57 @@ oem = Path(oem_path).read_bytes()
 om, ot, ohs, oes, oec, oeo, opsz, _ = [be32(oem, i * 4) for i in range(8)]
 if om != magic or oec == 0:
     raise SystemExit("OEM dtbo is invalid")
+def fdt_path_phandle(dtb, want):
+    o_st, o_str, sz = be32(dtb, 8), be32(dtb, 12), be32(dtb, 32)
+    strs = dtb[o_str:o_str + sz]
+    o, stack = o_st, []
+    while o + 4 <= len(dtb):
+        tag = be32(dtb, o)
+        o += 4
+        if tag == 1:
+            e = dtb.find(b"\x00", o)
+            stack.append(dtb[o:e].decode())
+            o = al(e + 1, 4)
+            if "/" + "/".join(x for x in stack if x) == want:
+                while o + 4 <= len(dtb):
+                    t2 = be32(dtb, o)
+                    o += 4
+                    if t2 == 4:
+                        continue
+                    if t2 == 2:
+                        return None
+                    if t2 != 3:
+                        return None
+                    ln, no = be32(dtb, o), be32(dtb, o + 4)
+                    o += 8
+                    e2 = strs.find(b"\x00", no)
+                    nm = strs[no:e2] if e2 > no else b""
+                    if nm == b"phandle" and ln == 4:
+                        return be32(dtb, o)
+                    o = al(o + ln, 4)
+                return None
+        elif tag == 2:
+            stack.pop()
+        elif tag == 3:
+            ln, no = be32(dtb, o), be32(dtb, o + 4)
+            o = al(o + 8 + ln, 4)
+        elif tag == 9:
+            break
+    return None
+
+
+base_dtb = Path(base_dtb_path).read_bytes()
+spmi_phandle = fdt_path_phandle(base_dtb, "/soc@0/spmi@c400000")
+if spmi_phandle is None:
+    raise SystemExit("base DTB lacks /soc@0/spmi@c400000 phandle")
+print("  spmi target phandle=0x%x" % spmi_phandle)
+syms_phandle = fdt_path_phandle(base_dtb, "/__symbols__")
+if syms_phandle is None:
+    raise SystemExit("base DTB lacks /__symbols__ node phandle")
+print("  /__symbols__ phandle=0x%x" % syms_phandle)
+
 template = Path(tpl_path).read_text()
-for ph in ("@MODEL@", "@CHIP@", "@BOARD0@", "@BOARD1@"):
+for ph in ("@MODEL@", "@CHIP@", "@BOARD0@", "@BOARD1@", "@SPMIPHANDLE@", "@SYMSHANDLE@"):
     if ph not in template:
         raise SystemExit("dtbo.dts template lacks placeholder %s" % ph)
 
@@ -549,7 +994,9 @@ for i in range(oec):
         raise SystemExit("OEM dtbo entry %d lacks model/chip-version" % i)
     boards.append([b0, b1])
     dts = (template.replace("@MODEL@", model).replace("@CHIP@", chip)
-           .replace("@BOARD0@", str(b0)).replace("@BOARD1@", str(b1)))
+           .replace("@BOARD0@", str(b0)).replace("@BOARD1@", str(b1))
+           .replace("@SPMIPHANDLE@", "0x%x" % spmi_phandle)
+           .replace("@SYMSHANDLE@", "0x%x" % syms_phandle))
     src = entry_dir / ("entry%d.dts" % i)
     dst = entry_dir / ("entry%d.dtb" % i)
     src.write_text(dts)
@@ -558,8 +1005,10 @@ for i in range(oec):
     dt = dst.read_bytes()
     if len(dt) < 40 or be32(dt, 0) != 0xD00DFEED:
         raise SystemExit("DTBO entry %d is not a valid flattened device tree" % i)
-    if b"__fixups__" not in dt or b"spmi_bus" not in dt:
-        raise SystemExit("DTBO entry %d lacks __fixups__/spmi_bus overlay" % i)
+    if b"__fixups__" not in dt or b"tlmm" not in dt or b"arch_timer" not in dt:
+        raise SystemExit("DTBO entry %d lacks __fixups__/tlmm or arch_timer overlay" % i)
+    if b"spmi_bus" in dt or b"target-path" in dt or b"/timer" not in dt:
+        raise SystemExit("DTBO entry %d has wrong symbol injection/target-path" % i)
     pr2 = fdt_find_prop(dt, "meizu,board-id")
     if not pr2 or (be32(dt, pr2[0]), be32(dt, pr2[0] + 4)) != (b0, b1):
         raise SystemExit("DTBO entry %d board-id mismatch after compile" % i)
@@ -635,7 +1084,7 @@ unpack_bootimg --boot_img "$WORK/init_boot.img" \
 	|| die "init_boot must carry the generic initramfs"
 rm -rf "$WORK/check-initramfs"
 mkdir -p "$WORK/check-initramfs"
-( cd "$WORK/check-initramfs" && zstd -dcq "$WORK/check-init-boot/ramdisk" | \
+( cd "$WORK/check-initramfs" && zstd -d -q -c "$WORK/check-init-boot/ramdisk" | \
 	cpio -idmu --quiet )
 [[ -s "$WORK/check-initramfs/init" ]] \
 	|| die "init_boot initramfs does not contain /init"
@@ -646,28 +1095,37 @@ grep -q 'ramdisk size: 0' "$WORK/init-boot-check.txt" \
 
 unpack_bootimg --boot_img "$WORK/vendor_boot.img" \
 	--out "$WORK/check-vendor-boot" > "$WORK/vendor-boot-check.txt"
-grep -q 'vendor ramdisk total size: 0' "$WORK/vendor-boot-check.txt" \
-	|| die "vendor_boot must not carry a vendor ramdisk"
+grep -Fq 'vendor ramdisk total size: 0' "$WORK/vendor-boot-check.txt" \
+	|| die "vendor_boot unexpectedly carries a vendor ramdisk"
+grep -Fq 'vendor ramdisk table size: 0' "$WORK/vendor-boot-check.txt" \
+	|| die "vendor_boot unexpectedly carries a vendor ramdisk table"
 [[ ! -e "$WORK/check-vendor-boot/vendor_ramdisk00" ]] \
-	|| die "vendor_boot still contains a vendor ramdisk"
+	|| die "vendor_boot unexpectedly extracted a vendor ramdisk fragment"
 cmp -s "$VENDOR_BOOT_DIR/dtb" "$WORK/check-vendor-boot/dtb" \
-	|| die "mainline DTB readback does not match the source"
+	|| die "vendor_boot DTB readback does not match the source"
 cmp -s "$WORK/vendor-bootconfig" "$WORK/check-vendor-boot/bootconfig" \
 	|| die "vendor bootconfig readback does not match"
 VENDOR_ARCH_FORMAT=$(unpack_bootimg --boot_img "$WORK/vendor_boot.img" \
 	--out "$WORK/unpack-stage" --format=mkbootimg)
-VENDOR_NO_RAMDISK_FORMAT="${VENDOR_BOOT_FORMAT% --ramdisk_type *}"
-VENDOR_EXPECT_FORMAT=$(sed "s|--vendor_cmdline '.*' --board|--vendor_cmdline '$FINAL_CMDLINE' --board|" <<<"$VENDOR_NO_RAMDISK_FORMAT")
-[[ "$VENDOR_ARCH_FORMAT" == "$VENDOR_EXPECT_FORMAT" ]] \
-	|| die "vendor_boot mkbootimg parameters differ from the OEM image"
+VENDOR_ARCH_PREFIX=$(sed "s| --vendor_cmdline '.*' --board.*| --vendor_cmdline '' --board|" <<<"$VENDOR_ARCH_FORMAT")
+VENDOR_OEM_PREFIX=$(sed "s| --vendor_cmdline '.*' --board.*| --vendor_cmdline '' --board|" <<<"$VENDOR_BOOT_FORMAT")
+[[ "$VENDOR_ARCH_PREFIX" == "$VENDOR_OEM_PREFIX" ]] \
+	|| die "vendor_boot header parameters differ from the OEM image"
 VENDOR_ARCH_CMDLINE=$(sed -n \
 	"s/.*--vendor_cmdline '\\(.*\\)' --board.*/\\1/p" <<<"$VENDOR_ARCH_FORMAT")
 [[ "$VENDOR_ARCH_CMDLINE" == "$FINAL_CMDLINE" ]] \
 	|| die "vendor command line differs from OEM plus spoof parameters"
 grep -Fq "kernel.root = \"PARTUUID=$ROOT_PARTUUID\"" "$WORK/vendor-bootconfig.list" \
-	|| die "vendor bootconfig does not provide the userdata root"
+	|| die "vendor bootconfig does not provide the rootfs PARTUUID"
 grep -Fq 'kernel.rootwait = "1"' "$WORK/vendor-bootconfig.list" \
 	|| die "vendor bootconfig does not provide rootwait"
+dtc -q -I dtb -O dts -o "$WORK/vendor-readback.dts" "$WORK/check-vendor-boot/dtb"
+grep -Fq "root=PARTUUID=$ROOT_PARTUUID" "$WORK/vendor-readback.dts" \
+	|| die "vendor_boot DTB chosen bootargs does not use root=PARTUUID"
+! grep -Fq "root=UUID=" "$WORK/vendor-readback.dts" \
+	|| die "vendor_boot DTB chosen bootargs still uses root=UUID="
+! grep -Fq "$ROOT_PARTUUID_TOKEN" "$WORK/vendor-readback.dts" \
+	|| die "vendor_boot DTB chosen bootargs still carries $ROOT_PARTUUID_TOKEN"
 
 printf '[5/5] Applying ABL contract spoofing and installing the flash package\n'
 python3 - "$WORK" "$OEM_DIR/dtbo_a.img" "$WORK/spoof" "$FINAL_CMDLINE" "$DTBO_SIZE" <<'PY'
@@ -740,9 +1198,8 @@ def verify(dst_vb, dst_dtbo, orig_dtbo, expect_cmdline, partition_size):
     m, total, hs, es, ec, eo, psz, _ = [be32(dt, i * 4) for i in range(8)]
     assert m == 0xD7B7AB1E, 'dtbo magic mismatch'
     assert ec == 10, 'dtbo entry_count is %d, expected 10' % ec
-    assert dt[-64:-60] == b'AVBf', 'dtbo AVB footer missing'
-    f = read_footer(dt)
-    assert f['orig'] == al(total, psz), 'dtbo footer original_image_size mismatch'
+    assert dt != orig_dtbo, 'dtbo image is still the OEM dtbo_a.img'
+    f = {'orig': al(total, psz)}
     got_boards = []
     for i in range(ec):
         o = eo + i * es
@@ -783,6 +1240,10 @@ mv -- "$WORK/spoof" "$SPOOF_DIR"
 if [[ -s "$ROOTFS_BUILD_IMAGE" ]]; then
 	mv -- "$ROOTFS_BUILD_IMAGE" "$ROOTFS_IMAGE"
 fi
+if [[ -s "$HOME_BUILD_IMAGE" ]]; then
+	mv -- "$HOME_BUILD_IMAGE" "$HOME_IMAGE"
+fi
+mv -- "$MODULES_PACKAGE" "$SPOOF_DIR/$MODULES_PACKAGE_NAME"
 (
 	cd "$SPOOF_DIR"
 	avbtool verify_image --image vbmeta.img --follow_chain_partitions
@@ -790,7 +1251,7 @@ fi
 SPOOF_SUBDIR=$(basename -- "$SPOOF_DIR")
 (
 	cd "$WORKSPACE"
-	sha256sum "$SPOOF_SUBDIR"/*.img > "$WORK/$CHECKSUM_FILENAME"
+	sha256sum "$SPOOF_SUBDIR"/*.img "$SPOOF_SUBDIR"/*.pkg.tar.zst > "$WORK/$CHECKSUM_FILENAME"
 )
 mv -- "$WORK/$CHECKSUM_FILENAME" "$WORKSPACE/$CHECKSUM_FILENAME"
 

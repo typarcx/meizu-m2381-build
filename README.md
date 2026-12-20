@@ -36,15 +36,22 @@ source/
 SHA256SUMS.txt                    # 最近一次产物的校验清单
 ```
 
+成功启动的构建快照按分区归档在 `source/<分区>/`：`boot/`、`init_boot/`、
+`vendor_boot/`、`dtbo/`、`vbmeta/`、`super/`、`userdata/` 分别存放对应分区的最终
+`.img`，`super/` 另存内核模块 pacman 包；`source/` 顶层另存一份
+`build.sh` / `setup.sh` / `verify.sh` 快照。镜像与包体积较大，按 `.gitignore` 仅保留
+在本地，不进版本控制；仓库根目录的同名脚本仍是实际构建入口。
+
 以下为**本地输入/产物，不纳入本仓库版本控制**（见 `.gitignore`）：
 
 | 路径 | 用途 |
 |---|---|
 | `source/userdata/arch-rootfs.tar.gz` (+ `.sig`) | Arch Linux ARM64 根文件系统归档 |
-| `source/userdata/kernel-modules.tar.gz` | 内核模块包，由脚本自动重建覆盖 |
+| `source/userdata/kernel-modules.tar.gz` | 内核模块归档，由脚本重建后打包成 pacman 本地包 |
 | `source/userdata/firmware/qcom/sm8550/meizu/*.mbn` | 设备专有固件 |
 | `source/vendor_boot/dtb` | 内核编译产物，由脚本写入 |
 | `spoof/*.img` | 最终 6 个刷机镜像 |
+| `spoof/*.pkg.tar.zst` | 内核模块 pacman 本地包（镜像内已预装同版本） |
 
 ## 获取代码
 
@@ -65,13 +72,15 @@ cd meizu-m2381-build
 
 内核源码由 `setup.sh` 按 `kernel.lock` 检出（或自带任意本地检出树）。其余依赖：
 
-工具：`avbtool`、`mkbootimg`、`unpack_bootimg`、`dtc`、`img2simg`、`mke2fs`、
-`e2fsck`、`fakeroot`、`bsdtar`、`cpio`、`zstd`、`aarch64-linux-gnu-gcc`、
+工具：`clang`、`ld.lld`、`llvm-ar`、`llvm-nm`、`llvm-objcopy`、`llvm-objdump`、
+`llvm-readelf`、`llvm-strip`（内核按 `ARCH=arm64 LLVM=1` 构建），以及 `avbtool`、
+`mkbootimg`、`unpack_bootimg`、`dtc`、`img2simg`、`mke2fs`、`e2fsck`、`fakeroot`、
+`bsdtar`、`cpio`、`zstd`、`aarch64-linux-gnu-gcc`（仅编译 init_boot 的 `/init`）、
 `python3`、`make`、`git` 等（`build.sh` 启动时逐个校验）。
 
 外部凭据：`~/.local/share/meizu-m2381-avb/boot-arch-key.pem`（自签 AVB 密钥）。
 
-内核配置要求：`CONFIG_BLK_DEV_INITRD`、`CONFIG_RD_XZ`、`CONFIG_DEVTMPFS`、
+内核配置要求：`CONFIG_BLK_DEV_INITRD`、`CONFIG_RD_XZ`、`CONFIG_RD_ZSTD`、`CONFIG_DEVTMPFS`、
 `CONFIG_SCSI_UFSHCD`、`CONFIG_SCSI_UFS_QCOM`、`CONFIG_EXT4_FS`、
 `CONFIG_EFI_PARTITION` 内建，`CONFIG_CMDLINE` 为空且 `CONFIG_CMDLINE_FORCE` 关闭。
 
@@ -88,14 +97,17 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
 
 构建结束前**自动运行 `verify.sh`**，无需手动执行：回读 `SHA256SUMS.txt`、
 逐字节比对 `boot.img` 与 `vendor_boot.img` 中的内核与主线 dtb、重编译比对
-`init_boot` 的 `/init`、复核 ABL fixup 契约与 10/10 空 overlay、模块包版本与
-AVB 全链；任一不符即构建失败。也可用 `./verify.sh` 单独复核当前 `spoof/`。
+`init_boot` 的 `/init`、复核 DTBO 按 phandle 定位与 10/10 空 overlay、模块 pacman
+包的元数据与内容（`/usr/lib/modules/<release>`，不含 `build`/`source` 链接）与 AVB
+全链；任一不符即构建失败。也可用 `./verify.sh` 单独复核当前 `spoof/`。
 
 ## 输出
 
-`spoof/` 下 6 个镜像，需整套同时刷入：
+`spoof/` 下 6 个镜像（整套同时刷入同名分区）+ 1 个 pacman 本地包：
 
-`boot.img`、`init_boot.img`、`vendor_boot.img`、`dtbo.img`、`vbmeta.img`、`userdata.img`。
+`boot.img`、`init_boot.img`、`vendor_boot.img`、`dtbo.img`、`vbmeta.img`、`userdata.img`，
+以及 `linux-meizu20-<版本>-1-aarch64.pkg.tar.zst`（内核模块包，已预装在
+`userdata.img` 内，同时留在镜像的 `/var/cache/pacman/pkg/`）。
 
 `vbmeta.img` 含 `dtbo` hash 描述符，不可与旧版 `dtbo.img` 混用。
 刷机前用 `sha256sum -c SHA256SUMS.txt` 核对。
@@ -104,14 +116,85 @@ AVB 全链；任一不符即构建失败。也可用 `./verify.sh` 单独复核�
 
 - **内核版本锁定**：`kernel.lock` 用纯数据声明内核仓库与 commit，`build.sh`
   校验 HEAD；保留可复现性，同时去掉 submodule 的路径约束、改名同步与两步提交。
-- **模块自动同步**：每次运行以当前 `kernelrelease` 重编译 `modules`，用
-  `--strip-debug` 与确定性 tar 参数重建 `kernel-modules.tar.gz`，旧版本模块不残留；
-  rootfs UUID 不变时复用已有 `userdata.img`，避免重复生成 1.9 GiB 镜像。
-- **主线 DTB 直通**：内核以 `DTC_FLAGS=-@` 编译，dtb 原生带 `/__symbols__`，
-  满足 ABL `ufdt_overlay_do_fixups` 契约；自造 DTBO 仅保留 `spmi_bus` 一条
-  fixup 且 `__overlay__` 为空，对主线 dtb 零属性写入。
-- **启动链**：保留 ABL，用 `root=PARTUUID=...` 由内核解析根；
-  `super` 分区复用为普通 ext4 数据卷，不改 GPT。
+  内核固定以 `ARCH=arm64 LLVM=1`（clang + ld.lld）构建。
+- **init_boot ramdisk**：仅含静态 `/init`（由 `init.c` 编译）的 newc cpio，用
+  zstd（magic `28b52ffd`）压缩，由内核解压（`CONFIG_RD_ZSTD=y`），仍放在
+  `init_boot.img`（与原厂 Android 13 GKI 布局一致：`boot.img` 仅内核、ramdisk 0 B）。
+  原厂 `init_boot` 的 16 项 Android first-stage ramdisk（2,035,129 B LZ4，含 Android
+  `init`、`snapuserd`、`build.prop` 等）已归档到 `archive/oem-init-boot-ramdisk/`。
+- **不再携带 vendor ramdisk**：OEM 的 `vendor_ramdisk00`（解压后 349 项：Android
+  `first_stage_ramdisk/fstab.qcom`、6 个模块元数据、339 个 vermagic 为
+  `5.15.119-…` 的原厂 Android 模块）只服务于原厂 5.15 内核的 Android first-stage
+  init，对主线内核既不能加载也无人读取，还会在 initramfs 里白占约 33 MiB 内存。
+  因此 `build.sh` 不再传 `--vendor_ramdisk_fragment`，`vendor_boot.img` 只保留
+  dtb、cmdline 与 bootconfig（vendor ramdisk 大小与 table 均为 0）。
+- **模块打成 pacman 本地包**：内核模块不再手工塞进 `/usr/lib/modules`，而是构建成
+  本地 pacman 包 `linux-meizu20-<版本>-1-aarch64`（`.PKGINFO` + `.MTREE`，内容为
+  `/usr/lib/modules/<kernelrelease>`，并剔除指回内核源码树的 `build`/`source`
+  软链）。生成 `userdata.img` 时在镜像内用 `pacman -U` 安装，并先用
+  `pacman -Rdd linux-aarch64` 移除原厂内核包、清空残留模块目录，因此镜像的
+  pacman 数据库自洽（`pacman -Q linux-meizu20`、`pacman -Qo` 均可查），模块属于
+  包管理而非裸文件。换内核时只需重刷 boot 侧镜像，再到设备上
+  `pacman -U /var/cache/pacman/pkg/linux-meizu20-<新版本>-1-aarch64.pkg.tar.zst`
+  （包里自带该文件，包也在 `spoof/` 中），无需重刷 userdata。
+  包内的 `depmod` 结果在构建时已生成，pacman 事务用 `--noscriptlet` 并临时移开
+  alpm hook 目录（它们都是 aarch64 程序，在构建机上无法执行）。
+- **模块自动重建与 rootfs 缓存**：每次运行以当前 `kernelrelease`、用
+  `ARCH=arm64 LLVM=1`（clang/ld.lld）重编译内核与 `modules`，以确定性 tar 参数重建
+  `kernel-modules.tar.gz`，旧版本模块不残留，再据此生成 pacman 包（`builddate`
+  固定为内核 commit 时间，保证同输入同字节）。内核源码树必须干净（改动先提交，
+  `kernel.lock` 指向该 commit），因此 `kernelrelease` 始终是 `7.3.0-g<commit>`，
+  不会出现 `-dirty` 后缀；`build.sh`/`verify.sh` 都会拒绝脏树和 `-dirty` 版本。
+  rootfs 的 ext4 UUID 仍由输入指纹派生（SHA-256 覆盖 arch-rootfs、模块包、
+  `source/userdata/` 下的固件与配置及 rootfs 配方版本，再映射为 UUID），仅作为
+  镜像标识与缓存键：任一输入变化即重建 `userdata.img`，未变化时复用已有镜像。
+- **主线 DTB 零 OEM 符号 + 自造 DTBO 运行时注入**：内核以 `ARCH=arm64 LLVM=1`
+  （clang + ld.lld）构建、以 `DTC_FLAGS=-@` 编译 DTB，`/__symbols__` 由全部主线标签生成；板级 DTS 已删除 `arch_timer` 等
+  所有 OEM 符号标签。根文件系统定位与 rootfs 内容解耦：内核 DTS 的
+  `/chosen/bootargs` 与 `source/vendor_boot/{cmdline,bootconfig}` 只写占位符
+  `root=PARTUUID=@ROOT_PARTUUID@`，`build.sh` 在构建时替换为 userdata 分区的固定
+  GPT PARTUUID（`2ecf7789-537d-16df-f8f0-dbba2d080798`）。这样 rootfs/模块/固件
+  更新不会改变引导镜像；ext4 UUID 只作标识，不再出现在 `root=` 中。
+  `build.sh` 解包 DTB 后从 `/__symbols__` 删除 `spmi_bus`、`arch_timer` 两行
+  （`spmi_bus` 标签定义在 `sm8550.dtsi`，无法从板级源码移除，只能事后清理导出
+  项；二者都不再由 DTBO 引用），最终 622 项自然符号；同时给 `/__symbols__`
+  节点注入一个空闲 `phandle`（当前最大 +1），供 DTBO 定位。
+  板级 DTS 根节点写入 `meizu,board-id = <1 15>;`（实测匹配 EFI 身份变量），
+  仅保留外设真正需要的 pinctrl sleep / USB3 PHY port-select 属性。自造 DTBO
+  保留 10 条 OEM board-id 卡片，两个 fragment 的 `target` 都写基础 DTB 中
+  的字面 phandle（ABL 不支持 `target-path`）：`fragment@0` 指向
+  `/soc@0/spmi@c400000`（空 overlay），占位 fixup 改用主线天然存在的
+  `&tlmm`；`fragment@1` 指向 `/__symbols__`，overlay 写入
+  `arch_timer = "/timer"`，ABL 合并 DTBO 后原厂 Gunyah RM 即可查到该符号。
+  t15 运行时注入方案已离线 `fdtoverlay` 验证，并于 2026-12-20 真机实测 PASS
+  （11 s 到登录）；回退版为 t13（DTS 保留 `arch_timer` 标签，623 符号，
+  2026-12-19 实测 10.4 s 到登录）。
+- **归档复用**：`archive/` 保存 279 项原符号表清单、190 个 OEM overlay 符号、
+  被移除的 DTS 节点快照、62 项保留清单、272 个主线 binding 格式的 TLMM 引脚状态
+  模板（`tlmm-states-templates.dtsi` / `.md`），以及已从启动镜像移除的两份 OEM
+  ramdisk 原件与清单：`archive/oem-vendor-ramdisk/`（`vendor_ramdisk00`，349 项，
+  含 339 个 OEM 5.15 模块、`fstab.qcom` 与模块元数据）和
+  `archive/oem-init-boot-ramdisk/`（原厂 `init_boot` generic ramdisk，16 项，含
+  Android first-stage `init`、`snapuserd`、`build.prop`），将来启用新总线/外设或
+  需要恢复时可直接取用。
+- **分区布局与按需最小刷写（解耦后）**：OEM `super` 分区（sda17，8 GiB）格式化为
+  ext4 根文件系统（`super.img`，替换掉 Android 动态分区）；OEM `userdata`
+  （sda22，225 GiB）作为持久化 `/home`（`userdata.img`，空 ext4，按 PARTUUID 挂载）。
+  首次/整套刷入用 `flash.ps1 -Dir <镜像目录> -Parts all`（7 个镜像）；之后：
+  - rootfs/模块/固件变化：只刷 `root`（`-Parts root`，写入 super 分区），或设备上
+    `pacman -U` 新模块包；
+  - 内核 Image 变化：只刷 `boot`（`-Parts boot`），boot 是 AVB chain 分区，
+    公钥不变时无需重刷 vbmeta；
+  - `/home` 数据盘仅在首次或需要清空时刷 `userdata`（`-Parts userdata`）；
+  - DTB/cmdline 变化：刷 `vendor,vbmeta`；改 `init.c`：刷 `init,vbmeta`；
+    改 DTBO：刷 `dtbo,vbmeta`。
+  若设备未烧录自签 AVB 公钥，首次需把 `vbmeta.img` 换成空 vbmeta。
+- **启动链**：保留 ABL，内核 DTB / vendor_boot 的 `root=PARTUUID=<super 分区 GUID>`
+  由 init_boot 的 `/init` 解析（`init.c` 也支持 `UUID=`）；rootfs 内 `/etc/fstab`
+  用 userdata 的 PARTUUID 挂载 `/home`；不改 GPT。
+- **内核升级**：构建前提交内核改动并更新 `kernel.lock`（保证无 `-dirty`），
+  刷 `boot` + 在设备上 `pacman -U` 新模块包即可；仅 DTS/DTB 变化时才需追加
+  `vendor_boot/vbmeta`（及依赖新符号的 `dtbo`）。
 - **AVB**：`boot` 链分区 + `vbmeta` 聚合其余描述符，
   末尾 `avbtool verify_image --follow_chain_partitions` 全链验证。
 

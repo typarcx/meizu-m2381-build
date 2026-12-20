@@ -8,14 +8,23 @@
 	qcom,board-id = <0x10008 0x00>;
 	meizu,board-id = <@BOARD0@ @BOARD1@>;
 	meizu,chip-version = "@CHIP@";
-	meizu,selfmade = "1";
-
-	/* ABL requires /__fixups__ with a resolvable symbol in every DTBO entry.
-	 * An empty __overlay__ still makes dtc -@ emit __fixups__ for &spmi_bus,
-	 * but merges no property or child node into the mainline DTB. */
+	/* Self-made DTBO: the 10 OEM board-id cards keep ABL happy.  ABL does not
+	 * support target-path; it resolves fragment targets by literal phandle.
+	 * fragment@0 is an empty no-op targeting /soc@0/spmi@c400000; its dummy
+	 * &tlmm reference keeps a legal, resolvable __fixups__ node.  fragment@1
+	 * targets the base DTB /__symbols__ node and injects arch_timer = "/timer"
+	 * so the Gunyah RM finds the symbol at boot without any OEM label in the
+	 * mainline DTS. */
 	fragment@0 {
-		target = <&spmi_bus>;
+		target = <@SPMIPHANDLE@>;
+		meizu,noop-fixup = <&tlmm>;
 		__overlay__ {
+		};
+	};
+	fragment@1 {
+		target = <@SYMSHANDLE@>;
+		__overlay__ {
+			arch_timer = "/timer";
 		};
 	};
 };

@@ -1,0 +1,12 @@
+[Unit]
+Description=One-shot SSH diagnostics to kernel log
+After=sshd.service local-fs.target
+Wants=sshd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/sshd-diag.sh
+TimeoutStartSec=20
+
+[Install]
+WantedBy=multi-user.target

@@ -6,8 +6,17 @@
 
 # Build outputs
 /spoof/
+/spoof-debug/
 /source/.android-arch-build.*/
 SHA256SUMS-debug.txt
+
+# Archived final images kept locally, one directory per flashing partition
+/source/*/*.img
+/source/*/*.pkg.tar.zst
+
+# Intermediate build trees and logs
+/out/
+build_*.log
 
 # Editor / OS cruft
 *.swp

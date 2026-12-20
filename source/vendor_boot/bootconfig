@@ -3,7 +3,7 @@ androidboot.memcg=1
 androidboot.usbcontroller=a600000.dwc3
 
 kernel {
-	root = "PARTUUID=2ecf7789-537d-16df-f8f0-dbba2d080798"
+	root = "PARTUUID=@ROOT_PARTUUID@"
 	rootfstype = "ext4"
 	rootflags = "rw"
 	rootwait = "1"
