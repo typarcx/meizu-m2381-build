@@ -380,15 +380,15 @@ USERDATA_SIZE=$(partition_size userdata) || die "cannot read userdata partition 
 # inputs keep the same UUID and reuse the cached image.  Bump
 # ROOTFS_RECIPE_VERSION whenever the rootfs assembly or mke2fs options in this
 # script change.
-ROOTFS_RECIPE_VERSION="v17"
+ROOTFS_RECIPE_VERSION="v18"
 ROOT_UUID=$(python3 - "$ARCH_ROOTFS" "$MODULES_PACKAGE" "$SOURCE_DIR/userdata" \
-	"$ROOTFS_RECIPE_VERSION" <<'PY'
+	"$SOURCE_DIR/super" "$ROOTFS_RECIPE_VERSION" <<'PY'
 import hashlib
 import os
 import sys
 import uuid
 
-rootfs_archive, modules_package, fix_dir, recipe = sys.argv[1:5]
+rootfs_archive, modules_package, fix_dir, super_dir, recipe = sys.argv[1:6]
 digest = hashlib.sha256()
 digest.update(b"meizu-m2381-rootfs\0")
 digest.update(recipe.encode() + b"\0")
@@ -399,14 +399,15 @@ for path in (rootfs_archive, modules_package):
     digest.update(b"\0")
 skip = {"arch-rootfs.tar.gz", "arch-rootfs.tar.gz.sig", "kernel-modules.tar.gz"}
 fix_files = []
-for dirpath, dirnames, filenames in os.walk(fix_dir):
-    dirnames.sort()
-    for name in filenames:
-        rel = os.path.relpath(os.path.join(dirpath, name), fix_dir)
-        if rel not in skip:
-            fix_files.append(rel)
-for rel in sorted(fix_files):
-    path = os.path.join(fix_dir, rel)
+for base, prefix in ((fix_dir, "userdata/"), (super_dir, "super/")):
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames.sort()
+        for name in filenames:
+            rel = os.path.relpath(os.path.join(dirpath, name), base)
+            if base == fix_dir and rel in skip:
+                continue
+            fix_files.append((prefix + rel, os.path.join(dirpath, name)))
+for rel, path in sorted(fix_files):
     st = os.stat(path)
     digest.update(b"file\0" + rel.encode() + b"\0" + oct(st.st_mode & 0o777).encode() + b"\0")
     with open(path, "rb") as f:
@@ -454,7 +455,7 @@ EOF
 	modules_package=$7
 	pacman_conf=$8
 	home_partuuid=$9
-	script_dir=${10}
+	super_dir=${10}
 
 	bsdtar -xpf "$rootfs_archive" -C "$rootfs_tree" --numeric-owner --same-owner
 
@@ -515,7 +516,7 @@ EOF
 		"$rootfs_tree/etc/systemd/system/getty@.service.d/override.conf"
 	# USB composite gadget (ACM serial + RNDIS) at boot: host gets a COM port
 	# with an autologin root shell and a DHCP-served RNDIS network.
-	install -D -m 0755 -- "$script_dir/usb-gadget.sh" \
+	install -D -m 0755 -- "$super_dir/usb-gadget.sh" \
 		"$rootfs_tree/usr/local/sbin/usb-gadget.sh"
 	install -D -m 0644 -- "$fix_dir/usb-gadget.service" \
 		"$rootfs_tree/etc/systemd/system/usb-gadget.service"
@@ -533,7 +534,7 @@ EOF
 			"$rootfs_tree/root/.ssh/authorized_keys"
 	fi
 	# Temporary boot-time SSH diagnostics written to the kernel log (serial).
-	install -D -m 0755 -- "$script_dir/sshd-diag.sh" \
+	install -D -m 0755 -- "$super_dir/sshd-diag.sh" \
 		"$rootfs_tree/usr/local/sbin/sshd-diag.sh"
 	install -D -m 0644 -- "$fix_dir/sshd-diag.service" \
 		"$rootfs_tree/etc/systemd/system/sshd-diag.service"
@@ -580,7 +581,7 @@ EOF
 		-d "$rootfs_tree" "$raw_image"
 	' _ "$ARCH_ROOTFS" "$WORK/rootfs" \
 		"$WORK/super.raw.img" "$ROOT_UUID" "$SUPER_SIZE" "$SOURCE_DIR/userdata" \
-		"$MODULES_PACKAGE" "$WORK/pacman-install.conf" "$HOME_PARTUUID" "$WORKSPACE"
+		"$MODULES_PACKAGE" "$WORK/pacman-install.conf" "$HOME_PARTUUID" "$SOURCE_DIR/super"
 	e2fsck -fn "$WORK/super.raw.img"
 	img2simg "$WORK/super.raw.img" "$ROOTFS_BUILD_IMAGE" 4096
 	CURRENT_ROOT_UUID=$(sparse_ext4_uuid "$ROOTFS_BUILD_IMAGE" "$SUPER_SIZE") \

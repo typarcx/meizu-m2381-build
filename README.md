@@ -36,11 +36,12 @@ source/
 SHA256SUMS.txt                    # 最近一次产物的校验清单
 ```
 
-所有 `.sh` 脚本（含打包进 rootfs 的 `usb-gadget.sh` / `sshd-diag.sh`）都放在仓库
-根目录；`source/` 下只放需要打包进对应分区的文件，按 `boot/`、`init_boot/`、
-`vendor_boot/`、`dtbo/`、`vbmeta/`、`super/`、`userdata/` 分区分类。最终生成的
-镜像与内核模块包统一放入 `dist/`（调试变体为 `dist-debug/`），体积较大，按
-`.gitignore` 仅保留在本地，不进版本控制。
+构建/校验脚本（`build.sh` / `setup.sh` / `verify.sh`）放在仓库根目录；`source/` 下
+只放需要打包进对应分区的文件，按 `boot/`、`init_boot/`、`vendor_boot/`、`dtbo/`、
+`vbmeta/`、`super/`、`userdata/` 分区分类。其中运行时脚本 `usb-gadget.sh` /
+`sshd-diag.sh` 属于 super 分区（安装到 rootfs 的 `/usr/local/sbin/`），放在
+`source/super/`。最终生成的镜像与内核模块包统一放入 `dist/`（调试变体为
+`dist-debug/`），体积较大，按 `.gitignore` 仅保留在本地，不进版本控制。
 
 以下为**本地输入/产物，不纳入本仓库版本控制**（见 `.gitignore`）：
 
