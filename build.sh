@@ -380,7 +380,7 @@ USERDATA_SIZE=$(partition_size userdata) || die "cannot read userdata partition 
 # inputs keep the same UUID and reuse the cached image.  Bump
 # ROOTFS_RECIPE_VERSION whenever the rootfs assembly or mke2fs options in this
 # script change.
-ROOTFS_RECIPE_VERSION="v18"
+ROOTFS_RECIPE_VERSION="v19"
 ROOT_UUID=$(python3 - "$ARCH_ROOTFS" "$MODULES_PACKAGE" "$SOURCE_DIR/userdata" \
 	"$SOURCE_DIR/super" "$ROOTFS_RECIPE_VERSION" <<'PY'
 import hashlib
@@ -533,13 +533,6 @@ EOF
 		install -m 0600 -- "$fix_dir/ssh/authorized_keys" \
 			"$rootfs_tree/root/.ssh/authorized_keys"
 	fi
-	# Temporary boot-time SSH diagnostics written to the kernel log (serial).
-	install -D -m 0755 -- "$super_dir/sshd-diag.sh" \
-		"$rootfs_tree/usr/local/sbin/sshd-diag.sh"
-	install -D -m 0644 -- "$fix_dir/sshd-diag.service" \
-		"$rootfs_tree/etc/systemd/system/sshd-diag.service"
-	ln -sfn /etc/systemd/system/sshd-diag.service \
-		"$rootfs_tree/etc/systemd/system/multi-user.target.wants/sshd-diag.service"
 	install -D -m 0644 -- "$fix_dir/serial-getty-autologin.conf" \
 		"$rootfs_tree/etc/systemd/system/serial-getty@ttyGS0.service.d/autologin.conf"
 	mkdir -p "$rootfs_tree/etc/systemd/system/getty.target.wants"
