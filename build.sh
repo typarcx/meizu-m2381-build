@@ -66,14 +66,14 @@ case "${1:-}" in
 esac
 
 if [[ "$USB_SERIAL_DEBUG" -eq 1 ]]; then
-	SPOOF_EXTRA='console=ttyGS0,115200n8 loglevel=7 ignore_loglevel rootwait'
-	SPOOF_DIR="$WORKSPACE/spoof-debug"
+	DIST_EXTRA='console=ttyGS0,115200n8 loglevel=7 ignore_loglevel rootwait'
+	DIST_DIR="$WORKSPACE/dist-debug"
 else
-	SPOOF_EXTRA='console=ttyMSM0,115200n8 earlycon loglevel=7 ignore_loglevel rootwait'
-	SPOOF_DIR="$WORKSPACE/spoof"
+	DIST_EXTRA='console=ttyMSM0,115200n8 earlycon loglevel=7 ignore_loglevel rootwait'
+	DIST_DIR="$WORKSPACE/dist"
 fi
-ROOTFS_IMAGE="$SPOOF_DIR/super.img"
-HOME_IMAGE="$SPOOF_DIR/userdata.img"
+ROOTFS_IMAGE="$DIST_DIR/super.img"
+HOME_IMAGE="$DIST_DIR/userdata.img"
 
 BOOT_FILENAME="boot${IMAGE_SUFFIX}.img"
 INIT_BOOT_FILENAME="init_boot${IMAGE_SUFFIX}.img"
@@ -821,7 +821,7 @@ grep -Fq "root = \"PARTUUID=$ROOT_PARTUUID\"" "$WORK/vendor-bootconfig" \
 	|| die "vendor_boot/bootconfig still carries $ROOT_PARTUUID_TOKEN placeholder"
 # USB serial debug builds append the diagnostic console to the stored cmdline
 if [[ "$USB_SERIAL_DEBUG" -eq 1 ]]; then
-	FINAL_CMDLINE="$CMDLINE $SPOOF_EXTRA"
+	FINAL_CMDLINE="$CMDLINE $DIST_EXTRA"
 else
 	FINAL_CMDLINE="$CMDLINE"
 fi
@@ -1128,7 +1128,7 @@ grep -Fq "root=PARTUUID=$ROOT_PARTUUID" "$WORK/vendor-readback.dts" \
 	|| die "vendor_boot DTB chosen bootargs still carries $ROOT_PARTUUID_TOKEN"
 
 printf '[5/5] Applying ABL contract spoofing and installing the flash package\n'
-python3 - "$WORK" "$OEM_DIR/dtbo_a.img" "$WORK/spoof" "$FINAL_CMDLINE" "$DTBO_SIZE" <<'PY'
+python3 - "$WORK" "$OEM_DIR/dtbo_a.img" "$WORK/dist" "$FINAL_CMDLINE" "$DTBO_SIZE" <<'PY'
 import os
 import shutil
 import struct
@@ -1232,23 +1232,23 @@ orig_dtbo = open(oem_dtbo_path, 'rb').read()
 verify(os.path.join(out_dir, 'vendor_boot.img'),
        os.path.join(out_dir, 'dtbo.img'), orig_dtbo, expect_cmdline, int(dtbo_size))
 print('  final cmdline: %r' % expect_cmdline)
-print('  spoof package verified in %s' % out_dir)
+print('  flash package verified in %s' % out_dir)
 PY
 
-rm -rf -- "$SPOOF_DIR"
-mv -- "$WORK/spoof" "$SPOOF_DIR"
+rm -rf -- "$DIST_DIR"
+mv -- "$WORK/dist" "$DIST_DIR"
 if [[ -s "$ROOTFS_BUILD_IMAGE" ]]; then
 	mv -- "$ROOTFS_BUILD_IMAGE" "$ROOTFS_IMAGE"
 fi
 if [[ -s "$HOME_BUILD_IMAGE" ]]; then
 	mv -- "$HOME_BUILD_IMAGE" "$HOME_IMAGE"
 fi
-mv -- "$MODULES_PACKAGE" "$SPOOF_DIR/$MODULES_PACKAGE_NAME"
+mv -- "$MODULES_PACKAGE" "$DIST_DIR/$MODULES_PACKAGE_NAME"
 (
-	cd "$SPOOF_DIR"
+	cd "$DIST_DIR"
 	avbtool verify_image --image vbmeta.img --follow_chain_partitions
 )
-SPOOF_SUBDIR=$(basename -- "$SPOOF_DIR")
+SPOOF_SUBDIR=$(basename -- "$DIST_DIR")
 (
 	cd "$WORKSPACE"
 	sha256sum "$SPOOF_SUBDIR"/*.img "$SPOOF_SUBDIR"/*.pkg.tar.zst > "$WORK/$CHECKSUM_FILENAME"
@@ -1256,7 +1256,7 @@ SPOOF_SUBDIR=$(basename -- "$SPOOF_DIR")
 mv -- "$WORK/$CHECKSUM_FILENAME" "$WORKSPACE/$CHECKSUM_FILENAME"
 
 printf '[verify] Running post-build verification\n'
-"$WORKSPACE/verify.sh" "$SPOOF_DIR" "$KERNEL_SRC" "$WORKSPACE/$CHECKSUM_FILENAME"
+"$WORKSPACE/verify.sh" "$DIST_DIR" "$KERNEL_SRC" "$WORKSPACE/$CHECKSUM_FILENAME"
 
 cat "$WORKSPACE/$CHECKSUM_FILENAME"
-printf '\nBuilt, spoofed, and verified the flash package in %s\n' "$SPOOF_DIR"
+printf '\nBuilt and verified the flash package in %s\n' "$DIST_DIR"

@@ -36,11 +36,11 @@ source/
 SHA256SUMS.txt                    # 最近一次产物的校验清单
 ```
 
-成功启动的构建快照按分区归档在 `source/<分区>/`：`boot/`、`init_boot/`、
-`vendor_boot/`、`dtbo/`、`vbmeta/`、`super/`、`userdata/` 分别存放对应分区的最终
-`.img`，`super/` 另存内核模块 pacman 包；`source/` 顶层另存一份
-`build.sh` / `setup.sh` / `verify.sh` 快照。镜像与包体积较大，按 `.gitignore` 仅保留
-在本地，不进版本控制；仓库根目录的同名脚本仍是实际构建入口。
+`source/` 顶层另存一份 `build.sh` / `setup.sh` / `verify.sh` 构建快照；对应分区的
+输入素材仍按 `dtbo/`、`init_boot/`、`vendor_boot/`、`vbmeta/`、`userdata/` 分类存放。
+最终生成的镜像与内核模块包统一放入 `dist/`（调试变体为 `dist-debug/`），
+`dist/` 体积较大，按 `.gitignore` 仅保留在本地，不进版本控制；仓库根目录的同名脚本
+仍是实际构建入口。
 
 以下为**本地输入/产物，不纳入本仓库版本控制**（见 `.gitignore`）：
 
@@ -50,8 +50,8 @@ SHA256SUMS.txt                    # 最近一次产物的校验清单
 | `source/userdata/kernel-modules.tar.gz` | 内核模块归档，由脚本重建后打包成 pacman 本地包 |
 | `source/userdata/firmware/qcom/sm8550/meizu/*.mbn` | 设备专有固件 |
 | `source/vendor_boot/dtb` | 内核编译产物，由脚本写入 |
-| `spoof/*.img` | 最终 6 个刷机镜像 |
-| `spoof/*.pkg.tar.zst` | 内核模块 pacman 本地包（镜像内已预装同版本） |
+| `dist/*.img` | 最终 7 个刷机镜像 |
+| `dist/*.pkg.tar.zst` | 内核模块 pacman 本地包（镜像内已预装同版本） |
 
 ## 获取代码
 
@@ -99,13 +99,13 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
 逐字节比对 `boot.img` 与 `vendor_boot.img` 中的内核与主线 dtb、重编译比对
 `init_boot` 的 `/init`、复核 DTBO 按 phandle 定位与 10/10 空 overlay、模块 pacman
 包的元数据与内容（`/usr/lib/modules/<release>`，不含 `build`/`source` 链接）与 AVB
-全链；任一不符即构建失败。也可用 `./verify.sh` 单独复核当前 `spoof/`。
+全链；任一不符即构建失败。也可用 `./verify.sh` 单独复核当前 `dist/`。
 
 ## 输出
 
-`spoof/` 下 6 个镜像（整套同时刷入同名分区）+ 1 个 pacman 本地包：
+`dist/` 下 7 个镜像（整套同时刷入同名分区）+ 1 个 pacman 本地包：
 
-`boot.img`、`init_boot.img`、`vendor_boot.img`、`dtbo.img`、`vbmeta.img`、`userdata.img`，
+`boot.img`、`init_boot.img`、`vendor_boot.img`、`dtbo.img`、`vbmeta.img`、`super.img`、`userdata.img`，
 以及 `linux-meizu20-<版本>-1-aarch64.pkg.tar.zst`（内核模块包，已预装在
 `userdata.img` 内，同时留在镜像的 `/var/cache/pacman/pkg/`）。
 
@@ -136,7 +136,7 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
   pacman 数据库自洽（`pacman -Q linux-meizu20`、`pacman -Qo` 均可查），模块属于
   包管理而非裸文件。换内核时只需重刷 boot 侧镜像，再到设备上
   `pacman -U /var/cache/pacman/pkg/linux-meizu20-<新版本>-1-aarch64.pkg.tar.zst`
-  （包里自带该文件，包也在 `spoof/` 中），无需重刷 userdata。
+  （包里自带该文件，包也在 `dist/` 中），无需重刷 userdata。
   包内的 `depmod` 结果在构建时已生成，pacman 事务用 `--noscriptlet` 并临时移开
   alpm hook 目录（它们都是 aarch64 程序，在构建机上无法执行）。
 - **模块自动重建与 rootfs 缓存**：每次运行以当前 `kernelrelease`、用

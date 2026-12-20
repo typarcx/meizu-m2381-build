@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Post-build verification for the Meizu 20 flash package.
 # build.sh runs this automatically at the end of every build. Standalone usage:
-#   ./verify.sh [spoof-dir] [kernel-src] [checksum-file]
+#   ./verify.sh [dist-dir] [kernel-src] [checksum-file]
 set -euo pipefail
 
 BASE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-SPOOF_DIR=${1:-$BASE_DIR/spoof}
+DIST_DIR=${1:-$BASE_DIR/dist}
 KERNEL_SRC=${2:-${KERNEL_SRC:-$(dirname -- "$BASE_DIR")/meizu20-linux}}
 CHECKSUM_FILE=${3:-$BASE_DIR/SHA256SUMS.txt}
 OEM_DIR=${OEM_DIR:-$(dirname -- "$BASE_DIR")/原厂}
@@ -27,13 +27,13 @@ for cmd in aarch64-linux-gnu-gcc avbtool bsdtar cmp cpio dtc git python3 sha256s
 done
 
 [[ -s "$CHECKSUM_FILE" ]] || die "checksum file missing: $CHECKSUM_FILE"
-[[ -d "$SPOOF_DIR" ]] || die "spoof directory missing: $SPOOF_DIR"
+[[ -d "$DIST_DIR" ]] || die "dist directory missing: $DIST_DIR"
 [[ -s "$OEM_DIR/dtbo_a.img" ]] || die "OEM dtbo input missing: $OEM_DIR/dtbo_a.img"
 
 TMP=$(mktemp -d "$BASE_DIR/source/.verify.XXXXXX")
 trap 'rm -rf -- "$TMP"' EXIT
 
-printf '[verify] post-build verification (%s)\n' "$SPOOF_DIR"
+printf '[verify] post-build verification (%s)\n' "$DIST_DIR"
 
 # Resolve image filenames from the checksum manifest (debug builds use -debug.img).
 mapfile -t IMG_NAMES < <(awk 'NF >= 2 { n = $2; sub(/^.*\//, "", n); print n }' "$CHECKSUM_FILE")
@@ -139,12 +139,12 @@ with open(path, 'rb') as image:
     print(uuid.UUID(bytes=first[1024 + 0x68:1024 + 0x78]))
 PY
 }
-ROOT_UUID=$(sparse_ext4_info "$SPOOF_DIR/$SUPER_NAME" "$SUPER_SIZE") \
+ROOT_UUID=$(sparse_ext4_info "$DIST_DIR/$SUPER_NAME" "$SUPER_SIZE") \
 	|| die "cannot read super ext4 UUID"
 [[ "$ROOT_UUID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
 	|| die "invalid super ext4 UUID: '$ROOT_UUID'"
 ok "super rootfs ext4 UUID = $ROOT_UUID (image identity; boot uses root=PARTUUID=$ROOT_PARTUUID)"
-DATA_UUID=$(sparse_ext4_info "$SPOOF_DIR/$USERDATA_NAME" "$USERDATA_SIZE") \
+DATA_UUID=$(sparse_ext4_info "$DIST_DIR/$USERDATA_NAME" "$USERDATA_SIZE") \
 	|| die "cannot read userdata data ext4 UUID"
 [[ "$DATA_UUID" == "$HOME_UUID" ]] \
 	|| die "userdata /home ext4 UUID '$DATA_UUID' != expected '$HOME_UUID'"
@@ -174,7 +174,7 @@ grep -qx 'CONFIG_LD_IS_LLD=y' "$KERNEL_SRC/.config" \
 ok "kernel HEAD pinned ($HEAD), clang/LLD + 52-bit + configfs ACM/NCM + RD_ZSTD config"
 
 # 3. boot.img carries the freshly built kernel Image.
-unpack_bootimg --boot_img "$SPOOF_DIR/$BOOT_NAME" --out "$TMP/boot" \
+unpack_bootimg --boot_img "$DIST_DIR/$BOOT_NAME" --out "$TMP/boot" \
 	> "$TMP/boot.txt" 2>&1 || die "cannot unpack $BOOT_NAME"
 cmp -s "$TMP/boot/kernel" "$KERNEL_IMAGE" \
 	|| die "boot.img kernel differs from $KERNEL_IMAGE"
@@ -185,7 +185,7 @@ ok "boot.img kernel == kernel Image ($(stat -c %s "$KERNEL_IMAGE") B)"
 #    carries an injected phandle for the DTBO runtime symbol injection; no
 #    /abl-symbols placeholders, fixed root=PARTUUID bootargs) and no vendor
 #    ramdisk fragment (the OEM one was Android 5.15-only payload).
-unpack_bootimg --boot_img "$SPOOF_DIR/$VENDOR_BOOT_NAME" --out "$TMP/vb" \
+unpack_bootimg --boot_img "$DIST_DIR/$VENDOR_BOOT_NAME" --out "$TMP/vb" \
 	> "$TMP/vb.txt" 2>&1 || die "cannot unpack $VENDOR_BOOT_NAME"
 grep -Fq 'vendor ramdisk total size: 0' "$TMP/vb.txt" \
 	|| die "vendor_boot unexpectedly carries a vendor ramdisk"
@@ -260,7 +260,7 @@ grep -Fq "root = \"PARTUUID=$ROOT_PARTUUID\"" "$TMP/vb/bootconfig" \
 ok "vendor_boot dtb is the kernel DTB (622 natural symbols, /__symbols__ phandle injected, root=PARTUUID=$ROOT_PARTUUID)"
 
 # 5. init_boot initramfs contains only /init, rebuilt from the current init.c.
-unpack_bootimg --boot_img "$SPOOF_DIR/$INIT_BOOT_NAME" --out "$TMP/ib" \
+unpack_bootimg --boot_img "$DIST_DIR/$INIT_BOOT_NAME" --out "$TMP/ib" \
 	> "$TMP/ib.txt" 2>&1 || die "cannot unpack $INIT_BOOT_NAME"
 mkdir -p "$TMP/root"
 [[ $(head -c 4 "$TMP/ib/ramdisk" | od -An -tx1 | tr -d ' \n') == 28b52ffd ]] \
@@ -282,7 +282,7 @@ ok "init_boot /init == rebuilt from init.c"
 #    fixup &tlmm); fragment@1 targets the base /__symbols__ node by literal
 #    phandle and injects arch_timer = "/timer".  Its single fixup resolves in
 #    the kernel DTB symbols.
-if ! python3 - "$TMP/vb/dtb" "$TMP/ib/ramdisk" "$SPOOF_DIR/$DTBO_NAME" "$OEM_DIR/dtbo_a.img" <<'PY'
+if ! python3 - "$TMP/vb/dtb" "$TMP/ib/ramdisk" "$DIST_DIR/$DTBO_NAME" "$OEM_DIR/dtbo_a.img" <<'PY'
 import struct, sys
 
 def be32(d, o):
@@ -386,7 +386,7 @@ ok "module package release == kernel.release ($KREL), camera modules excluded"
 # 8. The kernel modules ship as a local pacman package that owns
 #    /usr/lib/modules/<release>; userdata.img installs it with pacman at build
 #    time, so a kernel update on the device is `pacman -U`, not an image rewrite.
-MODULES_PKG="$SPOOF_DIR/$MODULES_PKG_NAME"
+MODULES_PKG="$DIST_DIR/$MODULES_PKG_NAME"
 [[ -s "$MODULES_PKG" ]] || die "$MODULES_PKG_NAME is missing or empty"
 bsdtar -tf "$MODULES_PKG" > "$TMP/pkg-members.txt" \
 	|| die "$MODULES_PKG_NAME is not a readable package archive"
@@ -411,7 +411,7 @@ PKG_RELEASE_COUNT=$(grep -c "^usr/lib/modules/$KREL/" "$TMP/pkg-members.txt" || 
 ok "$MODULES_PKG_NAME is a pacman package with /$KREL ($PKG_RELEASE_COUNT entries)"
 
 # 9. AVB chain over the final on-disk images.
-( cd "$SPOOF_DIR" && avbtool verify_image --image "$VBMETA_NAME" \
+( cd "$DIST_DIR" && avbtool verify_image --image "$VBMETA_NAME" \
 	--follow_chain_partitions ) > "$TMP/avb.txt" 2>&1 \
 	|| { tail -n 20 "$TMP/avb.txt" >&2; die "AVB chain verification failed"; }
 ok "AVB chain verification"
