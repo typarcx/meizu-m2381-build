@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Check out the kernel source pinned by kernel.lock.
-# Usage: ./setup.sh [target-dir]   (defaults to $KERNEL_SRC or ../meizu20-linux)
+# Usage: ./setup.sh [target-dir]   (defaults to $KERNEL_SRC or ../m2381-linux)
 set -euo pipefail
 
 BASE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 LOCK="$BASE_DIR/kernel.lock"
-DEFAULT_KERNEL_SRC="$(dirname -- "$BASE_DIR")/meizu20-linux"
+DEFAULT_KERNEL_SRC="$(dirname -- "$BASE_DIR")/m2381-linux"
 TARGET=${1:-${KERNEL_SRC:-$DEFAULT_KERNEL_SRC}}
 
 die() {

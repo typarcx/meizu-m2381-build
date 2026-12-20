@@ -5,12 +5,12 @@
 
 | 仓库 | 内容 |
 |---|---|
-| [`typarcx/meizu20-linux`](https://github.com/typarcx/meizu20-linux) | 内核源码树（约 96,128 个文件） |
+| [`typarcx/m2381-linux`](https://github.com/typarcx/m2381-linux) | 内核源码树（约 96,128 个文件） |
 | 本仓库 `typarcx/meizu-m2381-build` | `build.sh` 与可版本化的配置素材（约 45 KB） |
 
 两个仓库之间不用 git submodule，而是由 `kernel.lock` 记录内核仓库地址与精确
 commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责检出。
-`KERNEL_SRC` 可指向任意本地路径，默认仓库同级的 `meizu20-linux/`。
+`KERNEL_SRC` 可指向任意本地路径，默认仓库同级的 `m2381-linux/`。
 
 | 项 | 值 |
 |---|---|
@@ -32,15 +32,19 @@ source/
   init_boot/init.c                # init_boot 的 init 程序
   vbmeta/vbmeta.info              # vbmeta 描述符元数据
   vendor_boot/{cmdline,bootconfig}
-  userdata/getty.conf             # 串口 getty 配置
+  userdata/                       # 整套 Linux rootfs 的构建素材
+    root/.ssh/authorized_keys     # 将安装到 rootfs 内 /root/.ssh/ 的 SSH 公钥
 SHA256SUMS.txt                    # 最近一次产物的校验清单
 ```
 
 构建/校验脚本（`build.sh` / `setup.sh` / `verify.sh`）放在仓库根目录；`source/` 下
 只放需要打包进对应分区的文件，按 `boot/`、`init_boot/`、`vendor_boot/`、`dtbo/`、
-`vbmeta/`、`super/`、`userdata/` 分区分类。其中运行时脚本 `usb-gadget.sh` 属于 super 分区（安装到 rootfs 的
-`/usr/local/sbin/`），放在 `source/super/`。最终生成的镜像与内核模块包统一放入 `dist/`（调试变体为
-`dist-debug/`），体积较大，按 `.gitignore` 仅保留在本地，不进版本控制。
+`vbmeta/`、`userdata/` 分区分类（OEM `super` 分区不再使用）。`source/userdata/` 存放
+整套 Linux rootfs 的构建素材（根文件系统归档、内核模块包、固件、getty/网络配置、
+将安装到 `/root/.ssh/authorized_keys` 的 root 公钥）；USB gadget 由 `init_boot` 的
+`init.c` 在启动早期通过 configfs 创建，rootfs 内不再安装任何自定义 `.sh` 运行时脚本，
+sshd 与 systemd-networkd 使用 Arch rootfs 自带的启用项。最终生成的镜像与内核模块包统一放入 `dist/`
+（调试变体为 `dist-debug/`），体积较大，按 `.gitignore` 仅保留在本地，不进版本控制。
 
 以下为**本地输入/产物，不纳入本仓库版本控制**（见 `.gitignore`）：
 
@@ -50,7 +54,7 @@ SHA256SUMS.txt                    # 最近一次产物的校验清单
 | `source/userdata/kernel-modules.tar.gz` | 内核模块归档，由脚本重建后打包成 pacman 本地包 |
 | `source/userdata/firmware/qcom/sm8550/meizu/*.mbn` | 设备专有固件 |
 | `source/vendor_boot/dtb` | 内核编译产物，由脚本写入 |
-| `dist/*.img` | 最终 7 个刷机镜像 |
+| `dist/*.img` | 最终 6 个刷机镜像 |
 | `dist/*.pkg.tar.zst` | 内核模块 pacman 本地包（镜像内已预装同版本） |
 
 ## 获取代码
@@ -61,7 +65,7 @@ cd meizu-m2381-build
 ./setup.sh                        # 检出 kernel.lock 锁定的内核源码到仓库同级目录
 ```
 
-`setup.sh` 默认检出到仓库同级的 `meizu20-linux/`，可用 `./setup.sh /path/to/kernel`
+`setup.sh` 默认检出到仓库同级的 `m2381-linux/`，可用 `./setup.sh /path/to/kernel`
 或 `KERNEL_SRC` 环境变量指定其他位置；已有检出时只校验 HEAD，不会覆盖本地编译产物。
 
 采用新内核版本时，只需改 `kernel.lock` 的 `KERNEL_COMMIT` 一行，并让本地源码树
@@ -103,11 +107,13 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
 
 ## 输出
 
-`dist/` 下 7 个镜像（整套同时刷入同名分区）+ 1 个 pacman 本地包：
+`dist/` 下 6 个镜像（整套同时刷入同名分区）+ 1 个 pacman 本地包：
 
-`boot.img`、`init_boot.img`、`vendor_boot.img`、`dtbo.img`、`vbmeta.img`、`super.img`、`userdata.img`，
-以及 `linux-meizu20-<版本>-1-aarch64.pkg.tar.zst`（内核模块包，已预装在
-`userdata.img` 内，同时留在镜像的 `/var/cache/pacman/pkg/`）。
+`boot.img`、`init_boot.img`、`vendor_boot.img`、`dtbo.img`、`vbmeta.img`、`userdata.img`，
+以及 `linux-m2381-<版本>-1-aarch64.pkg.tar.zst`（内核模块包，已预装在
+`userdata.img` 这个 rootfs 内，同时留在镜像的 `/var/cache/pacman/pkg/`）。
+其中 `userdata.img` 是 225 GiB 分区的整套 Linux rootfs（含 `/home`、`/var`、`/root`
+及 root 的 SSH 公钥）；OEM `super` 分区不再使用。
 
 `vbmeta.img` 含 `dtbo` hash 描述符，不可与旧版 `dtbo.img` 混用。
 刷机前用 `sha256sum -c SHA256SUMS.txt` 核对。
@@ -129,14 +135,15 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
   因此 `build.sh` 不再传 `--vendor_ramdisk_fragment`，`vendor_boot.img` 只保留
   dtb、cmdline 与 bootconfig（vendor ramdisk 大小与 table 均为 0）。
 - **模块打成 pacman 本地包**：内核模块不再手工塞进 `/usr/lib/modules`，而是构建成
-  本地 pacman 包 `linux-meizu20-<版本>-1-aarch64`（`.PKGINFO` + `.MTREE`，内容为
+  本地 pacman 包 `linux-m2381-<版本>-1-aarch64`（`.PKGINFO` + `.MTREE`，内容为
   `/usr/lib/modules/<kernelrelease>`，并剔除指回内核源码树的 `build`/`source`
   软链）。生成 `userdata.img` 时在镜像内用 `pacman -U` 安装，并先用
   `pacman -Rdd linux-aarch64` 移除原厂内核包、清空残留模块目录，因此镜像的
-  pacman 数据库自洽（`pacman -Q linux-meizu20`、`pacman -Qo` 均可查），模块属于
-  包管理而非裸文件。换内核时只需重刷 boot 侧镜像，再到设备上
-  `pacman -U /var/cache/pacman/pkg/linux-meizu20-<新版本>-1-aarch64.pkg.tar.zst`
-  （包里自带该文件，包也在 `dist/` 中），无需重刷 userdata。
+  pacman 数据库自洽（`pacman -Q linux-m2381`、`pacman -Qo` 均可查），模块属于
+  包管理而非裸文件。换内核时：在设备上直接
+  `pacman -U /var/cache/pacman/pkg/linux-m2381-<新版本>-1-aarch64.pkg.tar.zst`
+  （包里自带该文件，包也在 `dist/` 中）即可更新 userdata 上的 rootfs，无需刷机；
+  若从构建产物重刷，则需同时重刷 `boot` 与 `userdata`（rootfs 在 userdata 分区）。
   包内的 `depmod` 结果在构建时已生成，pacman 事务用 `--noscriptlet` 并临时移开
   alpm hook 目录（它们都是 aarch64 程序，在构建机上无法执行）。
 - **模块自动重建与 rootfs 缓存**：每次运行以当前 `kernelrelease`、用
@@ -177,21 +184,23 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
   `archive/oem-init-boot-ramdisk/`（原厂 `init_boot` generic ramdisk，16 项，含
   Android first-stage `init`、`snapuserd`、`build.prop`），将来启用新总线/外设或
   需要恢复时可直接取用。
-- **分区布局与按需最小刷写（解耦后）**：OEM `super` 分区（sda17，8 GiB）格式化为
-  ext4 根文件系统（`super.img`，替换掉 Android 动态分区）；OEM `userdata`
-  （sda22，225 GiB）作为持久化 `/home`（`userdata.img`，空 ext4，按 PARTUUID 挂载）。
-  首次/整套刷入用 `flash.ps1 -Dir <镜像目录> -Parts all`（7 个镜像）；之后：
-  - rootfs/模块/固件变化：只刷 `root`（`-Parts root`，写入 super 分区），或设备上
-    `pacman -U` 新模块包；
+- **分区布局与按需最小刷写（解耦后）**：OEM `userdata`（sda22，225 GiB）格式化为
+  ext4 根文件系统（`userdata.img`，整套 Linux 用户空间，`/home`、`/var`、`/root`
+  都是其中普通目录）；OEM `super`（sda17，8 GiB）不再使用（不生成 `super.img`，
+  启动也不挂载）。
+  首次/整套刷入用 `flash.ps1 -Dir <镜像目录> -Parts all`（6 个镜像）；之后：
+  - rootfs/模块/固件/配置变化：只刷 `userdata`（`-Parts userdata`，写入 userdata
+    分区；因为 `/home`、`/root` 也在 rootfs 内，会覆盖 userdata 上现有数据，刷前需
+    备份），或设备上 `pacman -U` 新模块包；
   - 内核 Image 变化：只刷 `boot`（`-Parts boot`），boot 是 AVB chain 分区，
     公钥不变时无需重刷 vbmeta；
-  - `/home` 数据盘仅在首次或需要清空时刷 `userdata`（`-Parts userdata`）；
   - DTB/cmdline 变化：刷 `vendor,vbmeta`；改 `init.c`：刷 `init,vbmeta`；
     改 DTBO：刷 `dtbo,vbmeta`。
   若设备未烧录自签 AVB 公钥，首次需把 `vbmeta.img` 换成空 vbmeta。
-- **启动链**：保留 ABL，内核 DTB / vendor_boot 的 `root=PARTUUID=<super 分区 GUID>`
-  由 init_boot 的 `/init` 解析（`init.c` 也支持 `UUID=`）；rootfs 内 `/etc/fstab`
-  用 userdata 的 PARTUUID 挂载 `/home`；不改 GPT。
+- **启动链**：保留 ABL，内核 DTB / vendor_boot 的 `root=PARTUUID=<userdata 分区 GUID>`
+  由 init_boot 的 `/init` 解析（`init.c` 也支持 `UUID=`），挂载 userdata 上的整套
+  rootfs；`/root` 是 rootfs 内的普通目录；`init.c` 启动时修复 rootfs 的 ext4 journal
+  extent 校验和；不改 GPT。
 - **内核升级**：构建前提交内核改动并更新 `kernel.lock`（保证无 `-dirty`），
   刷 `boot` + 在设备上 `pacman -U` 新模块包即可；仅 DTS/DTB 变化时才需追加
   `vendor_boot/vbmeta`（及依赖新符号的 `dtbo`）。

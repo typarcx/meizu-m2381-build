@@ -6,15 +6,14 @@ set -euo pipefail
 
 BASE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 DIST_DIR=${1:-$BASE_DIR/dist}
-KERNEL_SRC=${2:-${KERNEL_SRC:-$(dirname -- "$BASE_DIR")/meizu20-linux}}
+KERNEL_SRC=${2:-${KERNEL_SRC:-$(dirname -- "$BASE_DIR")/m2381-linux}}
 CHECKSUM_FILE=${3:-$BASE_DIR/SHA256SUMS.txt}
 OEM_DIR=${OEM_DIR:-$(dirname -- "$BASE_DIR")/原厂}
 KERNEL_IMAGE="$KERNEL_SRC/arch/arm64/boot/Image"
-KERNEL_DTB="$KERNEL_SRC/arch/arm64/boot/dts/qcom/sm8550-meizu-20.dtb"
+KERNEL_DTB="$KERNEL_SRC/arch/arm64/boot/dts/qcom/sm8550-meizu-m2381.dtb"
 MODULES_ARCHIVE="$BASE_DIR/source/userdata/kernel-modules.tar.gz"
-ROOT_PARTUUID="225b2e95-f074-13b3-b602-8b0134685971"
+ROOT_PARTUUID="2ecf7789-537d-16df-f8f0-dbba2d080798"
 ROOT_PARTUUID_TOKEN="@ROOT_PARTUUID@"
-HOME_PARTUUID="2ecf7789-537d-16df-f8f0-dbba2d080798"
 MODULES_PKGNAME=$(sed -n 's/^MODULES_PKGNAME="\([^"]*\)"$/\1/p' "$BASE_DIR/build.sh")
 INIT_SOURCE="$BASE_DIR/source/init_boot/init.c"
 
@@ -50,7 +49,6 @@ INIT_BOOT_NAME=$(name_for init_boot.img) || die "init_boot.img not listed"
 VENDOR_BOOT_NAME=$(name_for vendor_boot.img) || die "vendor_boot.img not listed"
 DTBO_NAME=$(name_for dtbo.img) || die "dtbo.img not listed"
 VBMETA_NAME=$(name_for vbmeta.img) || die "vbmeta.img not listed"
-SUPER_NAME=$(name_for super.img) || die "super.img not listed"
 USERDATA_NAME=$(name_for userdata.img) || die "userdata.img not listed"
 MODULES_PKG_NAME=
 for n in "${IMG_NAMES[@]}"; do
@@ -67,8 +65,8 @@ while read -r line; do
 		|| die "checksum mismatch: $line"
 	N=$((N + 1))
 done < "$CHECKSUM_FILE"
-[[ "$N" -eq 8 ]] || die "expected 8 checksum entries, got $N"
-ok "checksum readback ($N/8)"
+[[ "$N" -eq 7 ]] || die "expected 7 checksum entries, got $N"
+ok "checksum readback ($N/7)"
 
 partition_size() {
 	python3 - "$OEM_DIR/rawprogram0.xml" "$1" <<'PY'
@@ -92,15 +90,12 @@ if sectors <= 0 or sector_size != 4096:
 print(sectors * sector_size)
 PY
 }
-SUPER_SIZE=$(partition_size super) || die "cannot read super partition size"
 USERDATA_SIZE=$(partition_size userdata) || die "cannot read userdata partition size"
-HOME_UUID=$(python3 -c 'import uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "meizu-m2381-home-v2"))')
-
-# 1b. super.img is the cached rootfs sparse ext4 image (8 GiB super partition)
-#     and userdata.img is the empty /home ext4 data image (225 GiB userdata).
-#     Read their ext4 UUIDs (rootfs UUID is kept as an image identity only) and
-#     validate geometry/format.  Boot images locate root via super's fixed GPT
-#     PARTUUID, so rootfs/module/firmware rebuilds never change boot images.
+# 1b. userdata.img is the cached rootfs sparse ext4 image (225 GiB userdata
+#     partition, the whole Linux rootfs including /root).  Read its ext4 UUID
+#     (kept as an image identity only) and validate geometry/format.  Boot
+#     images locate root via userdata's fixed GPT PARTUUID, so
+#     rootfs/module/firmware rebuilds never change boot images.
 sparse_ext4_info() {
 	python3 - "$1" "$2" <<'PY'
 import struct
@@ -115,41 +110,65 @@ with open(path, 'rb') as image:
         raise SystemExit('  FAIL: image is not a 4 KiB sparse image')
     if blocks * bs != expected_size:
         raise SystemExit('  FAIL: sparse image size does not match partition size')
+    import os
+    image_size = os.path.getsize(path)
     image.seek(fh)
     first = None
+    out_block = 0
     for _ in range(chunks):
         chunk = image.read(ch)
         if len(chunk) != ch:
             raise SystemExit('  FAIL: truncated sparse chunk header')
-        ctype, _, cblocks, total = struct.unpack_from('<HHII', chunk)
-        if not cblocks:
-            image.seek(total - ch, 1)
-            continue
+        # chunk_sz = output blocks, total_sz = bytes incl. chunk header.
+        ctype, _, cblocks, ctotal = struct.unpack_from('<HHII', chunk)
+        if ctotal < ch:
+            raise SystemExit('  FAIL: invalid sparse chunk total size')
+        payload = ctotal - ch
         if ctype == 0xCAC1:
-            first = image.read(bs)
+            if payload != cblocks * bs:
+                raise SystemExit('  FAIL: malformed RAW sparse chunk')
         elif ctype == 0xCAC2:
-            first = image.read(4) * (bs // 4)
+            if payload != 4:
+                raise SystemExit('  FAIL: malformed FILL sparse chunk')
         elif ctype == 0xCAC3:
-            first = bytes(bs)
+            if payload != 0:
+                raise SystemExit('  FAIL: malformed DONT_CARE sparse chunk')
+        elif ctype == 0xCAC4:
+            if payload != 4:
+                raise SystemExit('  FAIL: malformed CRC32 sparse chunk')
+            cblocks = 0
         else:
             raise SystemExit('  FAIL: unsupported sparse chunk type')
-        break
+        if cblocks and out_block + cblocks > blocks:
+            raise SystemExit('  FAIL: sparse chunks exceed partition size')
+        if payload > image_size - image.tell():
+            raise SystemExit('  FAIL: truncated sparse chunk payload')
+        if out_block == 0 and cblocks:
+            if ctype == 0xCAC1:
+                first = image.read(bs)
+                consumed = bs
+            elif ctype == 0xCAC2:
+                first = image.read(4) * (bs // 4)
+                consumed = 4
+            else:
+                first = bytes(bs)
+                consumed = 0
+            image.seek(payload - consumed, 1)
+        else:
+            image.seek(payload, 1)
+        out_block += cblocks
+    if out_block != blocks:
+        raise SystemExit('  FAIL: sparse chunks do not cover the partition')
     if first is None or first[1024 + 0x38:1024 + 0x3A] != b'\x53\xef':
         raise SystemExit('  FAIL: image has no ext4 superblock')
     print(uuid.UUID(bytes=first[1024 + 0x68:1024 + 0x78]))
 PY
 }
-ROOT_UUID=$(sparse_ext4_info "$DIST_DIR/$SUPER_NAME" "$SUPER_SIZE") \
-	|| die "cannot read super ext4 UUID"
+ROOT_UUID=$(sparse_ext4_info "$DIST_DIR/$USERDATA_NAME" "$USERDATA_SIZE") \
+	|| die "cannot read userdata rootfs ext4 UUID"
 [[ "$ROOT_UUID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] \
-	|| die "invalid super ext4 UUID: '$ROOT_UUID'"
-ok "super rootfs ext4 UUID = $ROOT_UUID (image identity; boot uses root=PARTUUID=$ROOT_PARTUUID)"
-DATA_UUID=$(sparse_ext4_info "$DIST_DIR/$USERDATA_NAME" "$USERDATA_SIZE") \
-	|| die "cannot read userdata data ext4 UUID"
-[[ "$DATA_UUID" == "$HOME_UUID" ]] \
-	|| die "userdata /home ext4 UUID '$DATA_UUID' != expected '$HOME_UUID'"
-ok "userdata /home ext4 UUID = $DATA_UUID (mounted by PARTUUID=$HOME_PARTUUID)"
-
+	|| die "invalid userdata rootfs ext4 UUID: '$ROOT_UUID'"
+ok "userdata rootfs ext4 UUID = $ROOT_UUID (image identity; boot uses root=PARTUUID=$ROOT_PARTUUID)"
 # 2. Kernel source tree is still at the pinned commit and built with the
 #    clang/LLVM configuration (52-bit VA/PA, KASLR, g_serial console, zstd).
 COMMIT=$(sed -n 's/^KERNEL_COMMIT=//p' "$BASE_DIR/kernel.lock" | head -n 1)

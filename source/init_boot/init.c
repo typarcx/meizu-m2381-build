@@ -22,9 +22,6 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-/* userdata partition (Linux /home); must match build.sh HOME_PARTUUID. */
-#define HOME_PARTUUID "2ecf7789-537d-16df-f8f0-dbba2d080798"
-
 static int log_fd = -1;
 
 static void klog(const char *fmt, ...)
@@ -654,26 +651,29 @@ int main(void)
 		idle_forever();
 	}
 	klog("resolved root device=%s", dev);
-	crc32c_init();
-	fix_ext4_journal_extent(dev);
+	/*
+	 * Mount first; only repair the ext4 journal inode checksum when the
+	 * kernel rejects the filesystem with EINVAL, so a healthy rootfs pays
+	 * nothing at boot.
+	 */
 	{
-		char hdev[128];
+		int repaired = 0;
 
-		if (find_by_partuuid(HOME_PARTUUID, hdev, sizeof(hdev))) {
-			klog("resolved home device=%s", hdev);
-			fix_ext4_journal_extent(hdev);
-		} else {
-			klog("home partition %s not found", HOME_PARTUUID);
+		for (i = 0; i < 100; i++) {
+			errno = 0;
+			if (mount(dev, "/mnt", "ext4", 0, "rw") == 0)
+				break;
+			if (errno == EINVAL && !repaired) {
+				repaired = 1;
+				klog("mount %s EINVAL, checking ext4 journal inode", dev);
+				crc32c_init();
+				fix_ext4_journal_extent(dev);
+				continue;
+			}
+			if (errno != EBUSY && errno != ENODEV && errno != EAGAIN)
+				klog("mount %s attempt %d errno=%d", dev, i, errno);
+			usleep(100000);
 		}
-	}
-
-	for (i = 0; i < 100; i++) {
-		errno = 0;
-		if (mount(dev, "/mnt", "ext4", 0, "rw") == 0)
-			break;
-		if (errno != EBUSY && errno != ENODEV && errno != EAGAIN)
-			klog("mount %s attempt %d errno=%d", dev, i, errno);
-		usleep(100000);
 	}
 	if (i >= 100) {
 		klog("failed to mount %s", dev);

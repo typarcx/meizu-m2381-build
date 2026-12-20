@@ -5,10 +5,10 @@ BASE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 WORKSPACE="$BASE_DIR"
 SOURCE_DIR="$WORKSPACE/source"
 OEM_DIR="${OEM_DIR:-$(dirname -- "$WORKSPACE")/原厂}"
-KERNEL_SRC="${KERNEL_SRC:-$(dirname -- "$WORKSPACE")/meizu20-linux}"
+KERNEL_SRC="${KERNEL_SRC:-$(dirname -- "$WORKSPACE")/m2381-linux}"
 KERNEL_CONFIG="$KERNEL_SRC/.config"
 KERNEL_IMAGE="$KERNEL_SRC/arch/arm64/boot/Image"
-KERNEL_DTB="$KERNEL_SRC/arch/arm64/boot/dts/qcom/sm8550-meizu-20.dtb"
+KERNEL_DTB="$KERNEL_SRC/arch/arm64/boot/dts/qcom/sm8550-meizu-m2381.dtb"
 ARCH_ROOTFS="$SOURCE_DIR/userdata/arch-rootfs.tar.gz"
 ROOTFS_IMAGE=
 ROOTFS_BUILD_IMAGE=
@@ -26,26 +26,25 @@ VENDOR_BOOT_SIZE=100663296
 DTBO_SIZE=25165824
 
 # Root filesystem location is decoupled from rootfs contents: the boot images
-# use the GPT partition GUID of super (sda17, 8 GiB), which never changes
+# use the GPT partition GUID of userdata (sda22, 225 GiB), which never changes
 # across rootfs rebuilds.  build.sh substitutes it for the root=PARTUUID=
 # @ROOT_PARTUUID@ placeholder in the kernel DTB /chosen/bootargs and the
 # vendor_boot cmdline/bootconfig; init_boot's /init resolves the PARTUUID
 # itself by scanning the GPT.  The content-derived ext4 UUID (ROOT_UUID) is
 # kept only as an image identity/cache key, not as the boot root=.
-ROOT_PARTUUID="225b2e95-f074-13b3-b602-8b0134685971"
+ROOT_PARTUUID="2ecf7789-537d-16df-f8f0-dbba2d080798"
 ROOT_PARTUUID_TOKEN="@ROOT_PARTUUID@"
 
-# Partition layout: the OEM super partition (sda17, 8 GiB) is formatted as the
-# ext4 root filesystem (Android dynamic partitions are discarded), and the
-# 225 GiB OEM userdata partition (sda22) becomes the persistent Linux /home.
-HOME_PARTUUID="2ecf7789-537d-16df-f8f0-dbba2d080798"
+# Partition layout: the 225 GiB OEM userdata partition (sda22) is formatted as
+# the ext4 root filesystem holding the entire Linux userspace (including /home,
+# /var and /root).  The OEM super partition (sda17) is not used.
 
 # Kernel modules are shipped the Arch way: a local pacman package that owns
 # /usr/lib/modules/<release>.  The rootfs image installs it at build time
 # (replacing the stock linux-aarch64), so the image stays pacman-consistent and
 # a later kernel update on the device is `pacman -U` of the new package instead
 # of rewriting userdata.
-MODULES_PKGNAME="linux-meizu20"
+MODULES_PKGNAME="linux-m2381"
 MODULES_PKGREL=1
 
 USB_SERIAL_DEBUG=0
@@ -72,8 +71,7 @@ else
 	DIST_EXTRA='console=ttyMSM0,115200n8 earlycon loglevel=7 ignore_loglevel rootwait'
 	DIST_DIR="$WORKSPACE/dist"
 fi
-ROOTFS_IMAGE="$DIST_DIR/super.img"
-HOME_IMAGE="$DIST_DIR/userdata.img"
+ROOTFS_IMAGE="$DIST_DIR/userdata.img"
 
 BOOT_FILENAME="boot${IMAGE_SUFFIX}.img"
 INIT_BOOT_FILENAME="init_boot${IMAGE_SUFFIX}.img"
@@ -87,6 +85,7 @@ die() {
 
 sparse_ext4_uuid() {
 	python3 - "$1" "$2" <<'PY'
+import os
 import struct
 import sys
 import uuid
@@ -99,41 +98,219 @@ with open(path, "rb") as image:
     magic, _, _, file_header_size, chunk_header_size, block_size, blocks, chunks, _ = \
         struct.unpack("<IHHHHIIII", header)
     if magic != 0xED26FF3A or block_size != 4096:
-        raise SystemExit("userdata image must be Android sparse ext4 with 4 KiB blocks")
+        raise SystemExit("sparse ext4 image must be Android sparse ext4 with 4 KiB blocks")
     if blocks * block_size != expected_size:
-        raise SystemExit("userdata sparse image does not match the OEM partition size")
+        raise SystemExit("sparse ext4 image does not match the expected partition size")
 
+    image_size = os.path.getsize(path)
     image.seek(file_header_size)
     first_block = None
+    out_block = 0
     for _ in range(chunks):
         chunk_header = image.read(chunk_header_size)
         if len(chunk_header) != chunk_header_size:
             raise SystemExit("truncated Android sparse chunk header")
-        chunk_type, _, chunk_blocks, total_size = struct.unpack_from(
+        # chunk_sz is the output block count; total_sz counts all bytes of
+        # the chunk including this 12-byte header.
+        chunk_type, _, chunk_blocks, chunk_total = struct.unpack_from(
             "<HHII", chunk_header
         )
-        payload_size = total_size - chunk_header_size
-        if payload_size < 0:
-            raise SystemExit("invalid Android sparse chunk size")
-        if chunk_blocks:
+        if chunk_total < chunk_header_size:
+            raise SystemExit("invalid Android sparse chunk total size")
+        payload = chunk_total - chunk_header_size
+        if chunk_type == 0xCAC1:  # RAW
+            if payload != chunk_blocks * block_size:
+                raise SystemExit("invalid RAW chunk payload size")
+        elif chunk_type == 0xCAC2:  # FILL
+            if payload != 4:
+                raise SystemExit("invalid FILL chunk payload size")
+        elif chunk_type == 0xCAC3:  # DON'T CARE
+            if payload != 0:
+                raise SystemExit("invalid DON'T CARE chunk payload size")
+        elif chunk_type == 0xCAC4:  # CRC32
+            if payload != 4:
+                raise SystemExit("invalid CRC32 chunk payload size")
+            chunk_blocks = 0
+        else:
+            raise SystemExit(f"unsupported sparse chunk type: {chunk_type:#x}")
+        if chunk_blocks and out_block + chunk_blocks > blocks:
+            raise SystemExit("sparse chunks exceed image block count")
+        if payload > image_size - image.tell():
+            raise SystemExit("truncated Android sparse chunk payload")
+        if out_block == 0 and chunk_blocks:
             if chunk_type == 0xCAC1:
                 first_block = image.read(block_size)
+                consumed = block_size
             elif chunk_type == 0xCAC2:
                 pattern = image.read(4)
                 first_block = (pattern * (block_size // 4))[:block_size]
-            elif chunk_type == 0xCAC3:
-                first_block = bytes(block_size)
+                consumed = 4
             else:
-                raise SystemExit(f"unsupported sparse chunk type: {chunk_type:#x}")
-            break
-        image.seek(payload_size, 1)
+                first_block = bytes(block_size)
+                consumed = 0
+            image.seek(payload - consumed, 1)
+        else:
+            image.seek(payload, 1)
+        out_block += chunk_blocks
+    if out_block != blocks:
+        raise SystemExit("sparse chunks do not cover the whole partition")
 
 if first_block is None or first_block[1024 + 0x38:1024 + 0x3A] != b"\x53\xef":
-    raise SystemExit("userdata sparse image does not contain an ext4 superblock")
+    raise SystemExit("sparse ext4 image does not contain an ext4 superblock")
 root_uuid = uuid.UUID(bytes=first_block[1024 + 0x68:1024 + 0x78])
 if root_uuid.int == 0:
-    raise SystemExit("userdata ext4 UUID is empty")
+    raise SystemExit("ext4 UUID is empty")
 print(root_uuid)
+PY
+}
+
+make_sparse_ext4() {
+	python3 - "$1" "$2" "$3" <<'PY'
+import os
+import struct
+import sys
+
+BS = 4096
+RAW = 0xCAC1
+DONTCARE = 0xCAC3
+
+raw_path, out_path, total_size = sys.argv[1], sys.argv[2], int(sys.argv[3])
+total_blocks = total_size // BS
+
+
+def read_block(f, blk):
+    f.seek(blk * BS)
+    data = f.read(BS)
+    if len(data) != BS:
+        data += b"\0" * (BS - len(data))
+    return data
+
+
+def is_power_of(n, base):
+    while n % base == 0 and n > 1:
+        n //= base
+    return n == 1
+
+
+def parse_ext4(f):
+    sb = read_block(f, 0)[1024:2048]
+    if struct.unpack_from("<H", sb, 56)[0] != 0xEF53:
+        raise SystemExit("not an ext4 filesystem")
+    blocks_lo = struct.unpack_from("<I", sb, 4)[0]
+    first_data_block = struct.unpack_from("<I", sb, 20)[0]
+    log_bs = struct.unpack_from("<I", sb, 24)[0]
+    if (1 << (10 + log_bs)) != BS:
+        raise SystemExit("unexpected block size")
+    bpg = struct.unpack_from("<I", sb, 32)[0]
+    ipg = struct.unpack_from("<I", sb, 40)[0]
+    inode_size = struct.unpack_from("<H", sb, 88)[0]
+    incompat = struct.unpack_from("<I", sb, 96)[0]
+    desc_size = struct.unpack_from("<H", sb, 254)[0] if (incompat & 0x80) else 32
+    if desc_size < 32:
+        desc_size = 32
+    blocks_hi = struct.unpack_from("<I", sb, 0x150)[0] if (incompat & 0x80) else 0
+    blocks_count = blocks_lo | (blocks_hi << 32)
+    reserved_gdt = struct.unpack_from("<H", sb, 206)[0]
+    sparse_super = bool(struct.unpack_from("<I", sb, 100)[0] & 0x1)
+    gdt_start = first_data_block + 1
+    ngroups = (blocks_count - first_data_block + bpg - 1) // bpg
+    gdt_blocks = (ngroups * desc_size + BS - 1) // BS
+    return {
+        "blocks_count": blocks_count, "bpg": bpg, "ipg": ipg,
+        "inode_size": inode_size, "desc_size": desc_size, "ngroups": ngroups,
+        "gdt_start": gdt_start, "gdt_blocks": gdt_blocks,
+        "reserved_gdt": reserved_gdt, "sparse_super": sparse_super,
+    }
+
+
+def build_meta(f, info):
+    blocks_count = info["blocks_count"]
+    meta = bytearray(blocks_count)
+    head = info["gdt_start"] + info["gdt_blocks"] + info["reserved_gdt"]
+    meta[0:head] = b"\x01" * head
+    gdt = os.pread(f.fileno(), info["gdt_blocks"] * BS,
+                   info["gdt_start"] * BS)
+    itable_blocks = (info["ipg"] * info["inode_size"] + BS - 1) // BS
+    bpg = info["bpg"]
+    for g in range(info["ngroups"]):
+        d = gdt[g * info["desc_size"]:(g + 1) * info["desc_size"]]
+        bbm, ibm, it = struct.unpack_from("<III", d, 0)
+        flags = struct.unpack_from("<H", d, 18)[0]
+        if info["desc_size"] >= 64:
+            bbm |= struct.unpack_from("<I", d, 32)[0] << 32
+            ibm |= struct.unpack_from("<I", d, 36)[0] << 32
+            it |= struct.unpack_from("<I", d, 40)[0] << 32
+        for blk in [bbm, ibm] + list(range(it, min(it + itable_blocks,
+                                                    blocks_count))):
+            if 0 <= blk < blocks_count:
+                meta[blk] = 1
+        if g != 0 and info["sparse_super"]:
+            if g == 1 or is_power_of(g, 3) or is_power_of(g, 5) or \
+                    is_power_of(g, 7):
+                gstart = g * bpg
+                n = 1 + info["gdt_blocks"] + info["reserved_gdt"]
+                for blk in range(gstart, min(gstart + n, blocks_count)):
+                    meta[blk] = 1
+        if not (flags & 0x2):
+            bm = os.pread(f.fileno(), BS, bbm * BS)
+            gstart = g * bpg
+            limit = min(bpg, blocks_count - gstart)
+            for bi, byte in enumerate(bm):
+                if not byte:
+                    continue
+                base = bi * 8
+                if base >= limit:
+                    break
+                for bit in range(8):
+                    if byte & (1 << bit):
+                        blk = gstart + base + bit
+                        if blk < blocks_count:
+                            meta[blk] = 1
+    return meta
+
+
+with open(raw_path, "rb") as f:
+    info = parse_ext4(f)
+    if info["blocks_count"] > total_blocks:
+        raise SystemExit("ext4 blocks exceed partition size")
+    meta = build_meta(f, info)
+    if len(meta) < total_blocks:
+        meta.extend(b"\0" * (total_blocks - len(meta)))
+    with open(out_path, "wb") as out:
+        out.write(b"\0" * 28)
+        pos = 0
+        chunks = 0
+        while pos < total_blocks:
+            if not meta[pos]:
+                nxt = meta.find(b"\x01", pos, total_blocks)
+                if nxt < 0:
+                    nxt = total_blocks
+                out.write(struct.pack("<HHII", DONTCARE, 0, nxt - pos, 12))
+                chunks += 1
+                pos = nxt
+                continue
+            end = pos
+            cap = min(total_blocks, pos + 4096)
+            while end < cap and meta[end]:
+                end += 1
+            n = end - pos
+            f.seek(pos * BS)
+            remaining = n * BS
+            out.write(struct.pack("<HHII", RAW, 0, n, 12 + remaining))
+            while remaining:
+                data = f.read(min(remaining, 8 * 1024 * 1024))
+                if not data:
+                    raise SystemExit("unexpected EOF while reading raw image")
+                out.write(data)
+                remaining -= len(data)
+            chunks += 1
+            pos = end
+        if pos != total_blocks:
+            raise SystemExit("sparse block accounting mismatch")
+        out.seek(0)
+        out.write(struct.pack("<IHHHHIIII", 0xED26FF3A, 1, 0, 28, 12, BS,
+                              total_blocks, chunks, 0))
+print("  sparse image written (%d chunks)" % chunks)
 PY
 }
 
@@ -171,7 +348,8 @@ KERNEL_SRC_HEAD=$(git -C "$KERNEL_SRC" rev-parse HEAD 2>/dev/null) \
 for path in "$KERNEL_CONFIG" "$ARCH_ROOTFS" "$ARCH_ROOTFS.sig" "$MODULES_ARCHIVE" \
 	"$DTBO_SOURCE" "$INIT_SOURCE" "$OEM_DIR/rawprogram0.xml" "$OEM_BOOT" "$OEM_INIT_BOOT" \
 	"$OEM_VENDOR_BOOT" "$AVB_KEY" \
-	"$VENDOR_BOOT_DIR/bootconfig" "$VENDOR_BOOT_DIR/cmdline"; do
+	"$VENDOR_BOOT_DIR/bootconfig" "$VENDOR_BOOT_DIR/cmdline" \
+	"$SOURCE_DIR/userdata/root/.ssh/authorized_keys"; do
 	[[ -s "$path" ]] || die "required input missing or empty: $path"
 done
 for path in "$SOURCE_DIR/userdata/firmware/qcom/sm8550/meizu/"*.mbn \
@@ -260,7 +438,7 @@ KERNEL_RELEASE=$(make -s -C "$KERNEL_SRC" ARCH=arm64 LLVM=1 kernelrelease)
 	|| die "kernel release '$KERNEL_RELEASE' has a -dirty suffix (uncommitted kernel changes)"
 
 if ! make -C "$KERNEL_SRC" ARCH=arm64 LLVM=1 \
-	DTC_FLAGS=-@ -j"$(nproc)" Image qcom/sm8550-meizu-20.dtb modules \
+	DTC_FLAGS=-@ -j"$(nproc)" Image qcom/sm8550-meizu-m2381.dtb modules \
 	> "$WORK/kernel-build.log" 2>&1; then
 	tail -n 100 "$WORK/kernel-build.log" >&2
 	die "mainline kernel build failed"
@@ -347,6 +525,9 @@ bsdtar -cf - .PKGINFO .MTREE usr | zstd -19 -q -o "$package"
 ' _ "$MODULES_ARCHIVE" "$WORK/modules-pkg" "$MODULES_RELEASE" "$MODULES_PACKAGE" \
 	"$MODULES_PKGNAME" "$PKGVER" "$MODULES_PKGREL" "$PKG_BUILDDATE"
 [[ -s "$MODULES_PACKAGE" ]] || die "pacman package was not created"
+# The staged module tree and the fakeroot package root are no longer needed
+# once the final .pkg.tar.zst exists; drop them right away.
+rm -rf -- "$WORK/modules-install" "$WORK/modules-pkg"
 
 partition_size() {
 	python3 - "$OEM_DIR/rawprogram0.xml" "$1" <<'PY'
@@ -370,7 +551,6 @@ if sectors <= 0 or sector_size != 4096:
 print(sectors * sector_size)
 PY
 }
-SUPER_SIZE=$(partition_size super) || die "cannot read super partition size"
 USERDATA_SIZE=$(partition_size userdata) || die "cannot read userdata partition size"
 # Fingerprint of every input baked into userdata.img: the Arch rootfs archive,
 # the kernel modules pacman package that the image installs, and all other files
@@ -380,15 +560,15 @@ USERDATA_SIZE=$(partition_size userdata) || die "cannot read userdata partition 
 # inputs keep the same UUID and reuse the cached image.  Bump
 # ROOTFS_RECIPE_VERSION whenever the rootfs assembly or mke2fs options in this
 # script change.
-ROOTFS_RECIPE_VERSION="v19"
+ROOTFS_RECIPE_VERSION="v28"
 ROOT_UUID=$(python3 - "$ARCH_ROOTFS" "$MODULES_PACKAGE" "$SOURCE_DIR/userdata" \
-	"$SOURCE_DIR/super" "$ROOTFS_RECIPE_VERSION" <<'PY'
+	"$ROOTFS_RECIPE_VERSION" <<'PY'
 import hashlib
 import os
 import sys
 import uuid
 
-rootfs_archive, modules_package, fix_dir, super_dir, recipe = sys.argv[1:6]
+rootfs_archive, modules_package, fix_dir, recipe = sys.argv[1:5]
 digest = hashlib.sha256()
 digest.update(b"meizu-m2381-rootfs\0")
 digest.update(recipe.encode() + b"\0")
@@ -399,14 +579,13 @@ for path in (rootfs_archive, modules_package):
     digest.update(b"\0")
 skip = {"arch-rootfs.tar.gz", "arch-rootfs.tar.gz.sig", "kernel-modules.tar.gz"}
 fix_files = []
-for base, prefix in ((fix_dir, "userdata/"), (super_dir, "super/")):
-    for dirpath, dirnames, filenames in os.walk(base):
-        dirnames.sort()
-        for name in filenames:
-            rel = os.path.relpath(os.path.join(dirpath, name), base)
-            if base == fix_dir and rel in skip:
-                continue
-            fix_files.append((prefix + rel, os.path.join(dirpath, name)))
+for dirpath, dirnames, filenames in os.walk(fix_dir):
+    dirnames.sort()
+    for name in filenames:
+        rel = os.path.relpath(os.path.join(dirpath, name), fix_dir)
+        if rel in skip:
+            continue
+        fix_files.append(("userdata/" + rel, os.path.join(dirpath, name)))
 for rel, path in sorted(fix_files):
     st = os.stat(path)
     digest.update(b"file\0" + rel.encode() + b"\0" + oct(st.st_mode & 0o777).encode() + b"\0")
@@ -417,26 +596,26 @@ for rel, path in sorted(fix_files):
 print(uuid.uuid5(uuid.NAMESPACE_URL, digest.hexdigest()))
 PY
 )
-ROOTFS_BUILD_IMAGE="$WORK/super.img"
+ROOTFS_BUILD_IMAGE="$WORK/userdata.img"
 CURRENT_ROOT_UUID=
 if [[ -s "$ROOTFS_IMAGE" ]]; then
-	if CURRENT_ROOT_UUID=$(sparse_ext4_uuid "$ROOTFS_IMAGE" "$SUPER_SIZE"); then
+	if CURRENT_ROOT_UUID=$(sparse_ext4_uuid "$ROOTFS_IMAGE" "$USERDATA_SIZE"); then
 		:
 	else
-		printf 'Existing super rootfs image failed validation; rebuilding it.\n' >&2
+		printf 'Existing userdata rootfs image failed validation; rebuilding it.\n' >&2
 		CURRENT_ROOT_UUID=
 	fi
 fi
 
 if [[ "$CURRENT_ROOT_UUID" == "$ROOT_UUID" ]]; then
-	printf 'Using super image that matches the current rootfs.\n'
+	printf 'Using userdata rootfs image that matches the current rootfs.\n'
 	cp -- "$ROOTFS_IMAGE" "$ROOTFS_BUILD_IMAGE"
 else
 	if [[ -s "$ROOTFS_IMAGE" && -n "$CURRENT_ROOT_UUID" ]]; then
-		printf 'Rootfs inputs changed; rebuilding super.img (UUID %s -> %s).\n' \
+		printf 'Rootfs inputs changed; rebuilding userdata.img (UUID %s -> %s).\n' \
 			"$CURRENT_ROOT_UUID" "$ROOT_UUID"
 	fi
-	printf '[2/5] Creating super rootfs from the Arch rootfs and its pacman packages\n'
+	printf '[2/5] Creating userdata rootfs from the Arch rootfs and its pacman packages\n'
 	mkdir "$WORK/rootfs"
 	# pacman runs against the image root: force the target architecture and
 	# disable signature checks (the package is built locally by this script).
@@ -454,15 +633,13 @@ EOF
 	fix_dir=$6
 	modules_package=$7
 	pacman_conf=$8
-	home_partuuid=$9
-	super_dir=${10}
 
 	bsdtar -xpf "$rootfs_archive" -C "$rootfs_tree" --numeric-owner --same-owner
 
 	# Kernel modules are shipped as a pacman package, the Arch-native owner of
 	# /usr/lib/modules.  Remove the stock kernel package, drop whatever module
 	# tree it left behind, then install ours: the image ends up
-	# pacman-consistent (pacman -Q linux-meizu20) and a kernel update on the
+	# pacman-consistent (pacman -Q linux-m2381) and a kernel update on the
 	# device is a package upgrade instead of a userdata rewrite.  Scriptlets
 	# and alpm hooks are aarch64 programs that cannot run on this host, and
 	# their depmod work is already baked into the package, so both are skipped.
@@ -508,37 +685,59 @@ EOF
 	# Apply local customizations in /etc so systemd upgrades cannot discard them.
 	mkdir -p "$rootfs_tree/etc/sysctl.d" "$rootfs_tree/etc/modprobe.d" \
 		"$rootfs_tree/etc/systemd/system/getty@.service.d"
+	# Keep console quiet by default; boot-time messages still reach the
+	# serial/VT console through cmdline loglevel/ignore_loglevel.
 	printf "kernel.printk = 1 4 1 7\n" \
 		> "$rootfs_tree/etc/sysctl.d/local.conf"
+	# Readable 16x32 console font for the 1080x2400 panel instead of the
+	# 1px-stroke 8x16 kernel default.
+	printf "KEYMAP=us\nFONT=latarcyrheb-sun32\n" \
+		> "$rootfs_tree/etc/vconsole.conf"
 	printf "options msm msm_dsc_stock_content=1\n" \
 		> "$rootfs_tree/etc/modprobe.d/local.conf"
 	cp -- "$fix_dir/getty.conf" \
 		"$rootfs_tree/etc/systemd/system/getty@.service.d/override.conf"
-	# USB composite gadget (ACM serial + RNDIS) at boot: host gets a COM port
-	# with an autologin root shell and a DHCP-served RNDIS network.
-	install -D -m 0755 -- "$super_dir/usb-gadget.sh" \
-		"$rootfs_tree/usr/local/sbin/usb-gadget.sh"
-	install -D -m 0644 -- "$fix_dir/usb-gadget.service" \
-		"$rootfs_tree/etc/systemd/system/usb-gadget.service"
-	mkdir -p "$rootfs_tree/etc/systemd/system/multi-user.target.wants"
-	# usb-gadget.service is enabled as the userspace ensure/fallback for the
-	# configfs ACM+RNDIS gadget that init_boot /init already binds early; if
-	# /init already created it, the script detects the bound UDC and exits.
-	ln -sfn /etc/systemd/system/usb-gadget.service \
-		"$rootfs_tree/etc/systemd/system/multi-user.target.wants/usb-gadget.service"
-	install -D -m 0644 -- "$fix_dir/20-usb0.network" \
-		"$rootfs_tree/etc/systemd/network/20-usb0.network"
-	if [[ -s "$fix_dir/ssh/authorized_keys" ]]; then
-		install -d -m 0700 "$rootfs_tree/root/.ssh"
-		install -m 0600 -- "$fix_dir/ssh/authorized_keys" \
-			"$rootfs_tree/root/.ssh/authorized_keys"
-	fi
-	install -D -m 0644 -- "$fix_dir/serial-getty-autologin.conf" \
-		"$rootfs_tree/etc/systemd/system/serial-getty@ttyGS0.service.d/autologin.conf"
+	# systemd-vconsole-setup can hit a transient EIO right as fbcon takes
+	# over the VT (KDSKBMODE on /dev/tty1 fails while the console switches
+	# from dummycon to fbcon), which leaves the font unset.  Retry until it
+	# succeeds so the login screen always uses latarcyrheb-sun32.
+	mkdir -p "$rootfs_tree/etc/systemd/system/systemd-vconsole-setup.service.d"
+	# NOTE: this block is inside the single-quoted fakeroot bash -c string, so
+	# no single quote may appear here.  systemd ExecStart cannot nest quotes,
+	# hence a small wrapper script.
+	mkdir -p "$rootfs_tree/usr/local/sbin"
+	cat > "$rootfs_tree/usr/local/sbin/vconsole-setup-retry" <<EOF
+#!/bin/sh
+# Retry systemd-vconsole-setup until the VT is ready; it can hit a transient
+# EIO while fbcon takes over the VT, leaving the console font unset.
+for i in \$(seq 1 40); do
+	/usr/lib/systemd/systemd-vconsole-setup && exit 0
+	sleep 0.25
+done
+exit 1
+EOF
+	chmod 0755 "$rootfs_tree/usr/local/sbin/vconsole-setup-retry"
+	cat > "$rootfs_tree/etc/systemd/system/systemd-vconsole-setup.service.d/retry.conf" <<EOF
+[Service]
+ExecStart=
+ExecStart=/usr/local/sbin/vconsole-setup-retry
+EOF
+	# USB gadget (ACM serial + NCM network) is created early by init_boot
+	# /init from configfs; userspace only carries the networkd config for
+	# usb0, the serial getty on ttyGS0 (no autologin), and the stock Arch sshd/networkd
+	# enablement (no custom .sh is installed into the rootfs).
+	install -D -m 0644 -- "$fix_dir/usb0.network" \
+		"$rootfs_tree/etc/systemd/network/usb0.network"
 	mkdir -p "$rootfs_tree/etc/systemd/system/getty.target.wants"
 	ln -sfn /usr/lib/systemd/system/serial-getty@.service \
 		"$rootfs_tree/etc/systemd/system/getty.target.wants/serial-getty@ttyGS0.service"
-
+	# sshd and systemd-networkd are already enabled in the Arch rootfs
+	# (multi-user.target.wants); make sure that stays true.
+	mkdir -p "$rootfs_tree/etc/systemd/system/multi-user.target.wants"
+	for unit in sshd.service systemd-networkd.service; do
+		ln -sfn "/usr/lib/systemd/system/$unit" \
+			"$rootfs_tree/etc/systemd/system/multi-user.target.wants/$unit"
+	done
 	# Install Qualcomm firmware squashed from the OEM modem partition.
 	install -d "$rootfs_tree/usr/lib/firmware/qcom/sm8550/meizu"
 	cp -- "$fix_dir/firmware/qcom/sm8550/meizu/"*.mbn \
@@ -555,126 +754,93 @@ EOF
 	install -m 0644 -- "$fix_dir/firmware/qcom/vpu/vpu30_4v.mbn" \
 		"$rootfs_tree/usr/lib/firmware/qcom/vpu/"
 
-	# Persistent /home lives on the 225 GiB OEM userdata partition.
+	# The entire Linux rootfs (including /home, /var and /root) lives on
+	# userdata; /root stays an ordinary directory carrying its SSH keys.
 	install -d -m 0755 "$rootfs_tree/home"
-	install -d -m 0755 "$rootfs_tree/var/cache/pacman/pkg" "$rootfs_tree/var/log"
+	install -d -m 0700 "$rootfs_tree/root"
+	install -d -m 0700 "$rootfs_tree/root/.ssh"
+	install -m 0600 -- "$fix_dir/root/.ssh/authorized_keys" \
+		"$rootfs_tree/root/.ssh/authorized_keys"
 	cat > "$rootfs_tree/etc/fstab" <<EOF
-# /home lives on the 225 GiB OEM userdata partition (GPT PARTUUID).  Skip
-# boot-time fsck and never block boot on it: userdata is a large data disk
-# and its absence must not stop the system from coming up.
-PARTUUID=$home_partuuid	/home	ext4	defaults,noatime,nofail	0	0
-# Pacman cache and logs persist on userdata instead of the 8 GiB super rootfs.
-/home/var/cache/pacman/pkg	/var/cache/pacman/pkg	none	bind,nofail,x-systemd.requires-mounts-for=/home	0	0
-/home/var/log	/var/log	none	bind,nofail,x-systemd.requires-mounts-for=/home	0	0
+# The whole rootfs (including /root) is mounted from userdata by the kernel
+# root=PARTUUID= command line; there are no extra mounts at boot.
 EOF
 
 	truncate -s "$root_size" "$raw_image"
-	mke2fs -F -t ext4 -b 4096 -m 0 -L arch -U "$root_uuid" \
-		-E lazy_itable_init=1,lazy_journal_init=1 \
+	mke2fs -F -t ext4 -b 4096 -m 0 -L arch -N 1048576 -U "$root_uuid" \
+		-E lazy_itable_init=0,lazy_journal_init=0 \
 		-d "$rootfs_tree" "$raw_image"
 	' _ "$ARCH_ROOTFS" "$WORK/rootfs" \
-		"$WORK/super.raw.img" "$ROOT_UUID" "$SUPER_SIZE" "$SOURCE_DIR/userdata" \
-		"$MODULES_PACKAGE" "$WORK/pacman-install.conf" "$HOME_PARTUUID" "$SOURCE_DIR/super"
-	e2fsck -fn "$WORK/super.raw.img"
-	img2simg "$WORK/super.raw.img" "$ROOTFS_BUILD_IMAGE" 4096
-	CURRENT_ROOT_UUID=$(sparse_ext4_uuid "$ROOTFS_BUILD_IMAGE" "$SUPER_SIZE") \
-		|| die "generated super sparse image failed validation"
+		"$WORK/userdata.raw.img" "$ROOT_UUID" "$USERDATA_SIZE" "$SOURCE_DIR/userdata" \
+		"$MODULES_PACKAGE" "$WORK/pacman-install.conf"
+	e2fsck -fn "$WORK/userdata.raw.img"
+	# img2simg turns all-zero blocks into FILL/DON'T-CARE chunks, which
+	# the device bootloader does not write to flash; stale flash content
+	# then corrupts ext4 metadata (bitmaps/inode tables/journal).  Emit
+	# RAW chunks for all allocated and metadata blocks instead.
+	make_sparse_ext4 "$WORK/userdata.raw.img" "$ROOTFS_BUILD_IMAGE" \
+		"$USERDATA_SIZE" || die "failed to build userdata sparse image"
+	CURRENT_ROOT_UUID=$(sparse_ext4_uuid "$ROOTFS_BUILD_IMAGE" "$USERDATA_SIZE") \
+		|| die "generated userdata rootfs sparse image failed validation"
 	[[ "$CURRENT_ROOT_UUID" == "$ROOT_UUID" ]] \
-		|| die "generated super UUID does not match derived ROOT_UUID"
+		|| die "generated userdata rootfs UUID does not match derived ROOT_UUID"
 	# Read the module tree and the pacman bookkeeping back out of the image.
 	debugfs -R "stat /usr/lib/modules/$MODULES_RELEASE/modules.dep" \
-		"$WORK/super.raw.img" 2>/dev/null | grep -q '^Inode:' \
-		|| die "super image lacks /usr/lib/modules/$MODULES_RELEASE/modules.dep"
+		"$WORK/userdata.raw.img" 2>/dev/null | grep -q '^Inode:' \
+		|| die "userdata rootfs image lacks /usr/lib/modules/$MODULES_RELEASE/modules.dep"
 	debugfs -R "stat /var/lib/pacman/local/$MODULES_PKGNAME-$PKGVER-$MODULES_PKGREL" \
-		"$WORK/super.raw.img" 2>/dev/null | grep -q '^Inode:' \
-		|| die "super image does not list $MODULES_PKGNAME in the pacman database"
-	debugfs -R "cat /etc/fstab" "$WORK/super.raw.img" 2>/dev/null \
-		| grep -Fq "PARTUUID=$HOME_PARTUUID" \
-		|| die "super image fstab does not mount /home by userdata PARTUUID"
-	debugfs -R "cat /etc/fstab" "$WORK/super.raw.img" 2>/dev/null \
-		| grep -Fq "/home/var/cache/pacman/pkg" \
-		|| die "super image fstab does not bind-mount pacman cache from /home"
-	debugfs -R "cat /etc/fstab" "$WORK/super.raw.img" 2>/dev/null \
-		| grep -Fq "/home/var/log" \
-		|| die "super image fstab does not bind-mount /var/log from /home"
-	debugfs -R "stat /usr/lib/firmware/qcom/sm8550/meizu" "$WORK/super.raw.img" 2>/dev/null \
+		"$WORK/userdata.raw.img" 2>/dev/null | grep -q '^Inode:' \
+		|| die "userdata rootfs image does not list $MODULES_PKGNAME in the pacman database"
+	if debugfs -R "cat /etc/fstab" "$WORK/userdata.raw.img" 2>/dev/null \
+		| grep -qE "^[^#]*[[:space:]]/(root|home)([[:space:]]|$)"; then
+		die "userdata rootfs fstab still mounts /root or /home separately"
+	fi
+	debugfs -R "cat /root/.ssh/authorized_keys" "$WORK/userdata.raw.img" 2>/dev/null \
+		| cmp -s - "$SOURCE_DIR/userdata/root/.ssh/authorized_keys" \
+		|| die "userdata rootfs /root/.ssh/authorized_keys differ from source"
+	for absent_path in /usr/local/sbin/usb-gadget.sh /usr/local/sbin/ncm-netfix.sh \
+		/etc/systemd/system/usb-gadget.service /etc/systemd/system/ncm-netfix.service \
+		/etc/systemd/system/multi-user.target.wants/usb-gadget.service \
+		/etc/systemd/system/multi-user.target.wants/ncm-netfix.service; do
+		if debugfs -R "stat $absent_path" "$WORK/userdata.raw.img" 2>/dev/null \
+			| grep -q '^Inode:'; then
+			die "userdata rootfs image unexpectedly contains $absent_path"
+		fi
+	done
+	for enabled_unit in sshd.service systemd-networkd.service; do
+		debugfs -R "stat /etc/systemd/system/multi-user.target.wants/$enabled_unit" \
+			"$WORK/userdata.raw.img" 2>/dev/null | grep -q '^Inode:' \
+			|| die "userdata rootfs image does not enable $enabled_unit"
+	done
+	debugfs -R "cat /etc/systemd/network/usb0.network" "$WORK/userdata.raw.img" 2>/dev/null \
+		| cmp -s - "$SOURCE_DIR/userdata/usb0.network" \
+		|| die "userdata rootfs usb0.network differs from source"
+	debugfs -R "stat /usr/lib/firmware/qcom/sm8550/meizu" "$WORK/userdata.raw.img" 2>/dev/null \
 		| grep -q '^Inode:' \
-		|| die "super image lacks Qualcomm meizu firmware"
-	debugfs -R "stat /usr/lib/firmware/ath12k/WCN7850/hw2.0/amss.bin" "$WORK/super.raw.img" 2>/dev/null \
+		|| die "userdata rootfs image lacks Qualcomm meizu firmware"
+	debugfs -R "stat /usr/lib/firmware/ath12k/WCN7850/hw2.0/amss.bin" "$WORK/userdata.raw.img" 2>/dev/null \
 		| grep -q '^Inode:' \
-		|| die "super image lacks WCN7850 ath12k Wi-Fi firmware"
-	debugfs -R "stat /usr/lib/firmware/qca/hpbtfw21.tlv" "$WORK/super.raw.img" 2>/dev/null \
+		|| die "userdata rootfs image lacks WCN7850 ath12k Wi-Fi firmware"
+	debugfs -R "stat /usr/lib/firmware/qca/hpbtfw21.tlv" "$WORK/userdata.raw.img" 2>/dev/null \
 		| grep -q '^Inode:' \
-		|| die "super image lacks WCN7850 Bluetooth firmware"
+		|| die "userdata rootfs image lacks WCN7850 Bluetooth firmware"
 	for fw_path in /usr/lib/firmware/qcom/a740_sqe.fw \
 		/usr/lib/firmware/qcom/gmu_gen70200.bin \
 		/usr/lib/firmware/qcom/sm8550/a740_zap.mbn \
 		/usr/lib/firmware/qcom/vpu/vpu30_4v.mbn; do
-		debugfs -R "stat $fw_path" "$WORK/super.raw.img" 2>/dev/null \
+		debugfs -R "stat $fw_path" "$WORK/userdata.raw.img" 2>/dev/null \
 			| grep -q '^Inode:' \
-			|| die "super image lacks GPU/VPU firmware $fw_path"
+			|| die "userdata rootfs image lacks GPU/VPU firmware $fw_path"
 	done
-fi
-
-# Persistent /home data image: ext4 filesystem on the OEM userdata partition.
-# It carries the persistent pacman cache, logs and the user directory; rootfs
-# updates only replace super.img.
-HOME_UUID=$(python3 -c 'import uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "meizu-m2381-home-v2"))')
-HOME_BUILD_IMAGE="$WORK/userdata.img"
-CURRENT_HOME_UUID=
-if [[ -s "$HOME_IMAGE" ]]; then
-	if CURRENT_HOME_UUID=$(sparse_ext4_uuid "$HOME_IMAGE" "$USERDATA_SIZE"); then
-		:
-	else
-		printf 'Existing userdata data image failed validation; rebuilding it.\n' >&2
-		CURRENT_HOME_UUID=
-	fi
-fi
-if [[ "$CURRENT_HOME_UUID" == "$HOME_UUID" ]]; then
-	printf 'Using userdata data image for /home.\n'
-	cp -- "$HOME_IMAGE" "$HOME_BUILD_IMAGE"
-else
-	printf '[2/5] Creating userdata ext4 data image for /home\n'
-	rm -rf -- "$WORK/home-tree"
-	fakeroot -- bash -euo pipefail -c '
-	home_tree=$1
-	modules_package=$2
-	raw_image=$3
-	home_uuid=$4
-	home_size=$5
-
-	install -d -m 0755 "$home_tree/var" "$home_tree/var/cache" \
-		"$home_tree/var/cache/pacman" "$home_tree/var/cache/pacman/pkg" \
-		"$home_tree/var/log" "$home_tree/alex"
-	install -m 0644 -- "$modules_package" \
-		"$home_tree/var/cache/pacman/pkg/$(basename -- "$modules_package")"
-	chown 1000:1000 "$home_tree/alex"
-	truncate -s "$home_size" "$raw_image"
-	mke2fs -F -t ext4 -b 4096 -m 0 -L home -U "$home_uuid" \
-		-E lazy_itable_init=1,lazy_journal_init=1 \
-		-d "$home_tree" "$raw_image"
-	' _ "$WORK/home-tree" "$MODULES_PACKAGE" "$WORK/userdata.raw.img" \
-		"$HOME_UUID" "$USERDATA_SIZE"
-	e2fsck -fn "$WORK/userdata.raw.img"
-	debugfs -R "stat /var/cache/pacman/pkg" "$WORK/userdata.raw.img" 2>/dev/null \
-		| grep -q '^Inode:' \
-		|| die "userdata image lacks /var/cache/pacman/pkg"
-	debugfs -R "stat /var/log" "$WORK/userdata.raw.img" 2>/dev/null \
-		| grep -q '^Inode:' \
-		|| die "userdata image lacks /var/log"
-	debugfs -R "stat /alex" "$WORK/userdata.raw.img" 2>/dev/null \
-		| grep -q '^Inode:' \
-		|| die "userdata image lacks /alex"
-	img2simg "$WORK/userdata.raw.img" "$HOME_BUILD_IMAGE" 4096
-	CURRENT_HOME_UUID=$(sparse_ext4_uuid "$HOME_BUILD_IMAGE" "$USERDATA_SIZE") \
-		|| die "generated userdata data sparse image failed validation"
-	[[ "$CURRENT_HOME_UUID" == "$HOME_UUID" ]] \
-		|| die "generated userdata data UUID does not match HOME_UUID"
+	# The final userdata.img is complete and verified; drop its intermediates
+	# (the 225 GiB sparse raw ext4 image and the extracted rootfs tree) now.
+	rm -f -- "$WORK/userdata.raw.img"
+	rm -rf -- "$WORK/rootfs"
 fi
 
 # The DT /chosen/bootargs is what the kernel actually parses on this device.
 # Its source carries the root=PARTUUID=@ROOT_PARTUUID@ placeholder; resolve it
-# to the fixed GPT partition GUID of super (independent of rootfs contents),
+# to the fixed GPT partition GUID of userdata (independent of rootfs contents),
 # then assert the result.
 dtc -q -I dtb -O dts -o "$WORK/kernel.dts" "$KERNEL_DTB"
 grep -Fq "root=PARTUUID=$ROOT_PARTUUID_TOKEN" "$WORK/kernel.dts" \
@@ -1234,9 +1400,6 @@ rm -rf -- "$DIST_DIR"
 mv -- "$WORK/dist" "$DIST_DIR"
 if [[ -s "$ROOTFS_BUILD_IMAGE" ]]; then
 	mv -- "$ROOTFS_BUILD_IMAGE" "$ROOTFS_IMAGE"
-fi
-if [[ -s "$HOME_BUILD_IMAGE" ]]; then
-	mv -- "$HOME_BUILD_IMAGE" "$HOME_IMAGE"
 fi
 mv -- "$MODULES_PACKAGE" "$DIST_DIR/$MODULES_PACKAGE_NAME"
 (
