@@ -359,6 +359,26 @@ for path in "$SOURCE_DIR/userdata/firmware/qcom/sm8550/meizu/"*.mbn \
 	"$SOURCE_DIR/userdata/firmware/qcom/vpu/vpu30_4v.mbn"; do
 	[[ -s "$path" ]] || die "required firmware missing or empty: $path"
 done
+# ADSP/CDSP/MPSS are loaded as OEM split-image segments: the .mbn header plus
+# its .bXX program/table segments (the old merged single-ELF files were
+# rejected by TALOS/SCM with -EINVAL).
+for fw in adsp.mbn adsp.b00 adsp.b01 adsp_dtb.mbn adsp_dtb.b00 \
+	cdsp.mbn cdsp.b00 cdsp_dtb.mbn cdsp_dtb.b00 \
+	modem.mbn modem.b00 modem_dtb.mbn modem_dtb.b00 ipa_fws.mbn; do
+	[[ -s "$SOURCE_DIR/userdata/firmware/qcom/sm8550/meizu/$fw" ]] \
+		|| die "required split firmware missing or empty: $fw"
+done
+for fw in cs35l45-spk-dsp1-spk-prot.wmfw cs35l45-spk-dsp1-spk-prot.bin \
+	cs35l45-rcv-dsp1-spk-prot.wmfw cs35l45-rcv-dsp1-spk-prot.bin \
+	cs35l45-spk-dsp1-spk-cali.wmfw cs35l45-spk-dsp1-spk-cali.bin \
+	cs35l45-rcv-dsp1-spk-cali.wmfw cs35l45-rcv-dsp1-spk-cali.bin \
+	cs35l45-spk-dsp1-spk-diag.wmfw cs35l45-spk-dsp1-spk-diag.bin \
+	cs35l45-rcv-dsp1-spk-diag.wmfw cs35l45-rcv-dsp1-spk-diag.bin; do
+	[[ -s "$SOURCE_DIR/userdata/firmware/cs35l45/$fw" ]] \
+		|| die "required CS35L45 firmware missing or empty: $fw"
+done
+[[ -s "$SOURCE_DIR/userdata/firmware/ath12k/WCN7850/hw2.0/board.bin" ]] \
+	|| die "required WCN7850 board.bin missing or empty"
 
 for option in CONFIG_BLK_DEV_INITRD CONFIG_RD_XZ CONFIG_RD_ZSTD CONFIG_DEVTMPFS \
 	CONFIG_SCSI_UFSHCD CONFIG_SCSI_UFS_QCOM CONFIG_EXT4_FS CONFIG_EFI_PARTITION; do
@@ -560,7 +580,7 @@ USERDATA_SIZE=$(partition_size userdata) || die "cannot read userdata partition 
 # inputs keep the same UUID and reuse the cached image.  Bump
 # ROOTFS_RECIPE_VERSION whenever the rootfs assembly or mke2fs options in this
 # script change.
-ROOTFS_RECIPE_VERSION="v28"
+ROOTFS_RECIPE_VERSION="v29"
 ROOT_UUID=$(python3 - "$ARCH_ROOTFS" "$MODULES_PACKAGE" "$SOURCE_DIR/userdata" \
 	"$ROOTFS_RECIPE_VERSION" <<'PY'
 import hashlib
@@ -722,6 +742,17 @@ EOF
 ExecStart=
 ExecStart=/usr/local/sbin/vconsole-setup-retry
 EOF
+	# Q6/APR/GPR audio modules and the CS35L45 amplifier codec must be
+	# loaded in dependency order; the GPR services only appear once the ADSP
+	# protection domain comes up, so autoload via modalias is not reliable.
+	install -d "$rootfs_tree/etc/modules-load.d"
+	cat > "$rootfs_tree/etc/modules-load.d/m2381-audio.conf" <<EOF
+apr
+snd_q6apm
+q6prm
+q6prm_clocks
+snd_soc_cs35l45_i2c
+EOF
 	# USB gadget (ACM serial + NCM network) is created early by init_boot
 	# /init from configfs; userspace only carries the networkd config for
 	# usb0, the serial getty on ttyGS0 (no autologin), and the stock Arch sshd/networkd
@@ -740,7 +771,7 @@ EOF
 	done
 	# Install Qualcomm firmware squashed from the OEM modem partition.
 	install -d "$rootfs_tree/usr/lib/firmware/qcom/sm8550/meizu"
-	cp -- "$fix_dir/firmware/qcom/sm8550/meizu/"*.mbn \
+	cp -- "$fix_dir/firmware/qcom/sm8550/meizu/"* \
 		"$rootfs_tree/usr/lib/firmware/qcom/sm8550/meizu/"
 	# GPU (Adreno 740) and video (Venus VPU) firmware extracted from the OEM
 	# vendor partition; paths match what the mainline msm/venus drivers request.
@@ -753,6 +784,14 @@ EOF
 		"$rootfs_tree/usr/lib/firmware/qcom/sm8550/"
 	install -m 0644 -- "$fix_dir/firmware/qcom/vpu/vpu30_4v.mbn" \
 		"$rootfs_tree/usr/lib/firmware/qcom/vpu/"
+	# Cirrus CS35L45 DSP protection/calibration firmware (OEM vendor /firmware).
+	install -d "$rootfs_tree/usr/lib/firmware"
+	install -m 0644 -- "$fix_dir/firmware/cs35l45/"* \
+		"$rootfs_tree/usr/lib/firmware/"
+	# OEM WCN7850 (m2381) board data used by ath12k board.bin fallback.
+	install -d "$rootfs_tree/usr/lib/firmware/ath12k/WCN7850/hw2.0"
+	install -m 0644 -- "$fix_dir/firmware/ath12k/WCN7850/hw2.0/board.bin" \
+		"$rootfs_tree/usr/lib/firmware/ath12k/WCN7850/hw2.0/board.bin"
 
 	# The entire Linux rootfs (including /home, /var and /root) lives on
 	# userdata; /root stays an ordinary directory carrying its SSH keys.
@@ -818,9 +857,29 @@ EOF
 	debugfs -R "stat /usr/lib/firmware/qcom/sm8550/meizu" "$WORK/userdata.raw.img" 2>/dev/null \
 		| grep -q '^Inode:' \
 		|| die "userdata rootfs image lacks Qualcomm meizu firmware"
+	for fw in adsp.mbn adsp.b00 adsp.b01 adsp_dtb.mbn cdsp.mbn cdsp.b00 \
+		modem.mbn modem.b00 ipa_fws.mbn; do
+		debugfs -R "stat /usr/lib/firmware/qcom/sm8550/meizu/$fw" "$WORK/userdata.raw.img" 2>/dev/null \
+			| grep -q '^Inode:' \
+			|| die "userdata rootfs image lacks Qualcomm split firmware $fw"
+	done
+	debugfs -R "cat /etc/modules-load.d/m2381-audio.conf" "$WORK/userdata.raw.img" 2>/dev/null \
+		| grep -qx 'snd_q6apm' \
+		|| die "userdata rootfs image lacks audio modules-load.d config"
 	debugfs -R "stat /usr/lib/firmware/ath12k/WCN7850/hw2.0/amss.bin" "$WORK/userdata.raw.img" 2>/dev/null \
 		| grep -q '^Inode:' \
 		|| die "userdata rootfs image lacks WCN7850 ath12k Wi-Fi firmware"
+	for fw in board.bin; do
+		debugfs -R "stat /usr/lib/firmware/ath12k/WCN7850/hw2.0/$fw" "$WORK/userdata.raw.img" 2>/dev/null \
+			| grep -q '^Inode:' \
+			|| die "userdata rootfs image lacks WCN7850 board.bin"
+	done
+	for fw in cs35l45-spk-dsp1-spk-prot.wmfw cs35l45-spk-dsp1-spk-prot.bin \
+		cs35l45-rcv-dsp1-spk-prot.wmfw cs35l45-rcv-dsp1-spk-prot.bin; do
+		debugfs -R "stat /usr/lib/firmware/$fw" "$WORK/userdata.raw.img" 2>/dev/null \
+			| grep -q '^Inode:' \
+			|| die "userdata rootfs image lacks CS35L45 firmware $fw"
+	done
 	debugfs -R "stat /usr/lib/firmware/qca/hpbtfw21.tlv" "$WORK/userdata.raw.img" 2>/dev/null \
 		| grep -q '^Inode:' \
 		|| die "userdata rootfs image lacks WCN7850 Bluetooth firmware"
