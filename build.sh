@@ -454,6 +454,7 @@ EOF
 	modules_package=$7
 	pacman_conf=$8
 	home_partuuid=$9
+	script_dir=${10}
 
 	bsdtar -xpf "$rootfs_archive" -C "$rootfs_tree" --numeric-owner --same-owner
 
@@ -514,7 +515,7 @@ EOF
 		"$rootfs_tree/etc/systemd/system/getty@.service.d/override.conf"
 	# USB composite gadget (ACM serial + RNDIS) at boot: host gets a COM port
 	# with an autologin root shell and a DHCP-served RNDIS network.
-	install -D -m 0755 -- "$fix_dir/usb-gadget.sh" \
+	install -D -m 0755 -- "$script_dir/usb-gadget.sh" \
 		"$rootfs_tree/usr/local/sbin/usb-gadget.sh"
 	install -D -m 0644 -- "$fix_dir/usb-gadget.service" \
 		"$rootfs_tree/etc/systemd/system/usb-gadget.service"
@@ -532,7 +533,7 @@ EOF
 			"$rootfs_tree/root/.ssh/authorized_keys"
 	fi
 	# Temporary boot-time SSH diagnostics written to the kernel log (serial).
-	install -D -m 0755 -- "$fix_dir/sshd-diag.sh" \
+	install -D -m 0755 -- "$script_dir/sshd-diag.sh" \
 		"$rootfs_tree/usr/local/sbin/sshd-diag.sh"
 	install -D -m 0644 -- "$fix_dir/sshd-diag.service" \
 		"$rootfs_tree/etc/systemd/system/sshd-diag.service"
@@ -579,7 +580,7 @@ EOF
 		-d "$rootfs_tree" "$raw_image"
 	' _ "$ARCH_ROOTFS" "$WORK/rootfs" \
 		"$WORK/super.raw.img" "$ROOT_UUID" "$SUPER_SIZE" "$SOURCE_DIR/userdata" \
-		"$MODULES_PACKAGE" "$WORK/pacman-install.conf" "$HOME_PARTUUID"
+		"$MODULES_PACKAGE" "$WORK/pacman-install.conf" "$HOME_PARTUUID" "$WORKSPACE"
 	e2fsck -fn "$WORK/super.raw.img"
 	img2simg "$WORK/super.raw.img" "$ROOTFS_BUILD_IMAGE" 4096
 	CURRENT_ROOT_UUID=$(sparse_ext4_uuid "$ROOTFS_BUILD_IMAGE" "$SUPER_SIZE") \

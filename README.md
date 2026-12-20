@@ -36,11 +36,11 @@ source/
 SHA256SUMS.txt                    # 最近一次产物的校验清单
 ```
 
-`source/` 顶层另存一份 `build.sh` / `setup.sh` / `verify.sh` 构建快照；对应分区的
-输入素材仍按 `dtbo/`、`init_boot/`、`vendor_boot/`、`vbmeta/`、`userdata/` 分类存放。
-最终生成的镜像与内核模块包统一放入 `dist/`（调试变体为 `dist-debug/`），
-`dist/` 体积较大，按 `.gitignore` 仅保留在本地，不进版本控制；仓库根目录的同名脚本
-仍是实际构建入口。
+所有 `.sh` 脚本（含打包进 rootfs 的 `usb-gadget.sh` / `sshd-diag.sh`）都放在仓库
+根目录；`source/` 下只放需要打包进对应分区的文件，按 `boot/`、`init_boot/`、
+`vendor_boot/`、`dtbo/`、`vbmeta/`、`super/`、`userdata/` 分区分类。最终生成的
+镜像与内核模块包统一放入 `dist/`（调试变体为 `dist-debug/`），体积较大，按
+`.gitignore` 仅保留在本地，不进版本控制。
 
 以下为**本地输入/产物，不纳入本仓库版本控制**（见 `.gitignore`）：
 
