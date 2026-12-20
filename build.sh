@@ -379,6 +379,8 @@ for fw in cs35l45-spk-dsp1-spk-prot.wmfw cs35l45-spk-dsp1-spk-prot.bin \
 done
 [[ -s "$SOURCE_DIR/userdata/firmware/ath12k/WCN7850/hw2.0/board.bin" ]] \
 	|| die "required WCN7850 board.bin missing or empty"
+[[ -s "$SOURCE_DIR/userdata/firmware/qcom/sm8550/Meizu 20 (m2381)-tplg.bin" ]] \
+	|| die "required AudioReach topology firmware missing or empty"
 
 for option in CONFIG_BLK_DEV_INITRD CONFIG_RD_XZ CONFIG_RD_ZSTD CONFIG_DEVTMPFS \
 	CONFIG_SCSI_UFSHCD CONFIG_SCSI_UFS_QCOM CONFIG_EXT4_FS CONFIG_EFI_PARTITION; do
@@ -792,6 +794,10 @@ EOF
 	install -d "$rootfs_tree/usr/lib/firmware/ath12k/WCN7850/hw2.0"
 	install -m 0644 -- "$fix_dir/firmware/ath12k/WCN7850/hw2.0/board.bin" \
 		"$rootfs_tree/usr/lib/firmware/ath12k/WCN7850/hw2.0/board.bin"
+	# AudioReach topology matching the sound card model name.
+	install -d "$rootfs_tree/usr/lib/firmware/qcom/sm8550"
+	install -m 0644 -- "$fix_dir/firmware/qcom/sm8550/Meizu 20 (m2381)-tplg.bin" \
+		"$rootfs_tree/usr/lib/firmware/qcom/sm8550/"
 
 	# The entire Linux rootfs (including /home, /var and /root) lives on
 	# userdata; /root stays an ordinary directory carrying its SSH keys.
@@ -880,6 +886,9 @@ EOF
 			| grep -q '^Inode:' \
 			|| die "userdata rootfs image lacks CS35L45 firmware $fw"
 	done
+	debugfs -R "ls -l /usr/lib/firmware/qcom/sm8550" "$WORK/userdata.raw.img" 2>/dev/null \
+		| grep -Fq "Meizu 20 (m2381)-tplg.bin" \
+		|| die "userdata rootfs image lacks AudioReach topology firmware"
 	debugfs -R "stat /usr/lib/firmware/qca/hpbtfw21.tlv" "$WORK/userdata.raw.img" 2>/dev/null \
 		| grep -q '^Inode:' \
 		|| die "userdata rootfs image lacks WCN7850 Bluetooth firmware"
