@@ -1017,7 +1017,7 @@ VENDOR_BOOT_FORMAT=$(unpack_bootimg --boot_img "$OEM_VENDOR_BOOT" --out "$WORK/u
 
 # vendor_boot payload is taken verbatim from build/vendor_boot/, which holds the
 # files currently present in the phone's vendor_boot_a partition:
-#   dtb        kernel DTB with 622 natural symbols (/__symbols__ node carries
+#   dtb        kernel DTB with 619 natural symbols (/__symbols__ node carries
 #              a phandle; spmi_bus and arch_timer not exported; root=PARTUUID)
 #   bootconfig final bootconfig with kernel.root=PARTUUID=<userdata PARTUUID>
 #   cmdline    vendor cmdline with root=PARTUUID=<userdata PARTUUID>

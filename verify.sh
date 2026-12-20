@@ -252,7 +252,8 @@ check = lambda c, m: (_ for _ in ()).throw(SystemExit('  FAIL: ' + m)) if not c 
 # self-made DTBO targets nodes by literal phandle and injects arch_timer
 # into /__symbols__ at boot.  The /__symbols__ node itself must carry the
 # injected phandle that DTBO fragment@1 targets.
-check(len(syms) == 622, 'expected 622 natural symbols, got %d' % len(syms))
+# 3 labels were removed with the bogus FSA4480 mux and usb_phy pinctrl nodes.
+check(len(syms) == 619, 'expected 619 natural symbols, got %d' % len(syms))
 check('arch_timer' not in syms, '__symbols__ still exports arch_timer (label left in DTS?)')
 check('spmi_bus' not in syms, '__symbols__ still exports spmi_bus')
 check('/abl-symbols' not in base, '/abl-symbols placeholder container must not exist')
@@ -276,7 +277,7 @@ grep -Fq "root = \"PARTUUID=$ROOT_PARTUUID\"" "$TMP/vb/bootconfig" \
 	|| die "vendor_boot bootconfig still carries $ROOT_PARTUUID_TOKEN placeholder"
 [[ $(tr -d '\r\n' < "$TMP/vb/bootconfig" | grep -c "root = \"PARTUUID=$ROOT_PARTUUID\"") -eq 1 ]] \
 	|| die "vendor_boot bootconfig root entry malformed"
-ok "vendor_boot dtb is the kernel DTB (622 natural symbols, /__symbols__ phandle injected, root=PARTUUID=$ROOT_PARTUUID)"
+ok "vendor_boot dtb is the kernel DTB (619 natural symbols, /__symbols__ phandle injected, root=PARTUUID=$ROOT_PARTUUID)"
 
 # 5. init_boot initramfs contains only /init, rebuilt from the current init.c.
 unpack_bootimg --boot_img "$DIST_DIR/$INIT_BOOT_NAME" --out "$TMP/ib" \
