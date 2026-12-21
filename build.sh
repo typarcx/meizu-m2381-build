@@ -364,7 +364,8 @@ done
 # rejected by TALOS/SCM with -EINVAL).
 for fw in adsp.mbn adsp.b00 adsp.b01 adsp_dtb.mbn adsp_dtb.b00 \
 	cdsp.mbn cdsp.b00 cdsp_dtb.mbn cdsp_dtb.b00 \
-	modem.mbn modem.b00 modem_dtb.mbn modem_dtb.b00 ipa_fws.mbn; do
+	modem.mbn modem.b00 modem_dtb.mbn modem_dtb.b00 \
+	ipa_fws.mdt ipa_fws.b00 ipa_fws.b01 ipa_fws.b02 ipa_fws.b03 ipa_fws.b04; do
 	[[ -s "$SOURCE_DIR/userdata/firmware/qcom/sm8550/meizu/$fw" ]] \
 		|| die "required split firmware missing or empty: $fw"
 done
@@ -381,6 +382,21 @@ done
 	|| die "required WCN7850 board.bin missing or empty"
 [[ -s "$SOURCE_DIR/userdata/firmware/qcom/sm8550/Meizu 20 (m2381)-tplg.bin" ]] \
 	|| die "required AudioReach topology firmware missing or empty"
+
+for path in "$SOURCE_DIR/userdata/audio/setup_audio.sh" \
+	"$SOURCE_DIR/userdata/audio/m2381-audio-setup.service" \
+	"$SOURCE_DIR/userdata/audio/bin/tinymix" \
+	"$SOURCE_DIR/userdata/audio/bin/tinyplay" \
+	"$SOURCE_DIR/userdata/audio/bin/tinycap"; do
+	[[ -s "$path" ]] || die "required audio setup input missing or empty: $path"
+done
+for path in "$SOURCE_DIR/userdata/rmtfs/bin/rmtfs" \
+	"$SOURCE_DIR/userdata/rmtfs/bin/qrtr-lookup" \
+	"$SOURCE_DIR/userdata/rmtfs/bin/qmi_dms" \
+	"$SOURCE_DIR/userdata/rmtfs/rmtfs.service" \
+	"$SOURCE_DIR/userdata/rmtfs/90-rmtfs.rules"; do
+	[[ -s "$path" ]] || die "required rmtfs input missing or empty: $path"
+done
 
 for option in CONFIG_BLK_DEV_INITRD CONFIG_RD_XZ CONFIG_RD_ZSTD CONFIG_DEVTMPFS \
 	CONFIG_SCSI_UFSHCD CONFIG_SCSI_UFS_QCOM CONFIG_EXT4_FS CONFIG_EFI_PARTITION; do
@@ -414,13 +430,11 @@ CONFIG_OPTIONS+=(--enable USB_DWC3_DUAL_ROLE --enable U_SERIAL_CONSOLE)
 # no USB and no ttyGS0 console whenever init cannot reach userspace.
 CONFIG_OPTIONS+=(--enable DRM --enable PHY_QCOM_QMP_COMBO --enable PHY_QCOM_QMP_USB \
 	--enable PHY_QCOM_EUSB2_REPEATER --enable PHY_SNPS_EUSB2 --enable TYPEC)
-# The camera sensor drivers Oops on this board during probe (regulator NULL
-# deref in s5kgn5sp, documented in the 2026-12-18 bring-up); that leaves
-# oops_in_progress>0 so drm_fb_helper_set_par fails with -EBUSY and fbcon
-# stays frozen.  The working rootfs moved these four modules out; disable
-# them at build time instead.
-CONFIG_OPTIONS+=(--disable VIDEO_S5KGN5SP --disable VIDEO_S5KGD2SP03 \
-	--disable VIDEO_S5K3P9SX --disable VIDEO_S5K5E9YX04)
+# All four camera sensor drivers (main s5kgn5sp, ultrawide s5kgd2sp03,
+# macro s5k5e9yx04, front s5k3p9sx) built as modules.  The s5kgn5sp optional
+# vdda2 regulator EPROBE_DEFER handling is fixed in the kernel tree.
+CONFIG_OPTIONS+=(--module VIDEO_S5KGN5SP --module VIDEO_S5KGD2SP03 \
+	--module VIDEO_S5K3P9SX --module VIDEO_S5K5E9YX04)
 "$KERNEL_SRC/scripts/config" --file "$KERNEL_CONFIG" "${CONFIG_OPTIONS[@]}"
 make -s -C "$KERNEL_SRC" ARCH=arm64 LLVM=1 olddefconfig
 grep -qx 'CONFIG_CC_IS_CLANG=y' "$KERNEL_CONFIG" \
@@ -443,8 +457,8 @@ grep -qx '# CONFIG_USB_G_SERIAL is not set' "$KERNEL_CONFIG" \
 	|| die "CONFIG_USB_G_SERIAL must stay disabled so configfs owns the UDC"
 for option in CONFIG_VIDEO_S5KGN5SP CONFIG_VIDEO_S5KGD2SP03 \
 	CONFIG_VIDEO_S5K3P9SX CONFIG_VIDEO_S5K5E9YX04; do
-	grep -qx "# $option is not set" "$KERNEL_CONFIG" \
-		|| die "$option must stay disabled (camera probe Oops freezes fbcon)"
+	grep -qx "$option=m" "$KERNEL_CONFIG" \
+		|| die "$option must be built as a module for the camera sensors"
 done
 if [[ "$USB_SERIAL_DEBUG" -eq 1 ]]; then
 	for option in CONFIG_USB_GADGET CONFIG_USB_DWC3_DUAL_ROLE \
@@ -582,7 +596,7 @@ USERDATA_SIZE=$(partition_size userdata) || die "cannot read userdata partition 
 # inputs keep the same UUID and reuse the cached image.  Bump
 # ROOTFS_RECIPE_VERSION whenever the rootfs assembly or mke2fs options in this
 # script change.
-ROOTFS_RECIPE_VERSION="v29"
+ROOTFS_RECIPE_VERSION="v30"
 ROOT_UUID=$(python3 - "$ARCH_ROOTFS" "$MODULES_PACKAGE" "$SOURCE_DIR/userdata" \
 	"$ROOTFS_RECIPE_VERSION" <<'PY'
 import hashlib
@@ -698,6 +712,13 @@ EOF
 	rm -rf -- "$rootfs_tree/boot"/*
 	rm -rf -- "$rootfs_tree/usr/lib/modules"
 	pacman_run -U "$modules_package"
+
+	# Offline-install aarch64 packages for Wi-Fi (iw, wpa_supplicant,
+	# wireless-regdb) and Bluetooth (bluez) so those radios can be configured
+	# and validated on the device without needing network access first.
+	if compgen -G "$fix_dir/pkgs/"*.pkg.tar.xz >/dev/null; then
+		pacman_run -U "$fix_dir/pkgs/"*.pkg.tar.xz
+	fi
 	install -D -m 0644 -- "$modules_package" \
 		"$rootfs_tree/var/cache/pacman/pkg/$(basename -- "$modules_package")"
 	if [[ -d "$rootfs_tree/usr/share/libalpm/hooks.disabled" ]]; then
@@ -758,7 +779,7 @@ EOF
 	# USB gadget (ACM serial + NCM network) is created early by init_boot
 	# /init from configfs; userspace only carries the networkd config for
 	# usb0, the serial getty on ttyGS0 (no autologin), and the stock Arch sshd/networkd
-	# enablement (no custom .sh is installed into the rootfs).
+	# enablement (the only custom .sh installed into the rootfs is the m2381 audio setup).
 	install -D -m 0644 -- "$fix_dir/usb0.network" \
 		"$rootfs_tree/etc/systemd/network/usb0.network"
 	mkdir -p "$rootfs_tree/etc/systemd/system/getty.target.wants"
@@ -798,6 +819,34 @@ EOF
 	install -d "$rootfs_tree/usr/lib/firmware/qcom/sm8550"
 	install -m 0644 -- "$fix_dir/firmware/qcom/sm8550/Meizu 20 (m2381)-tplg.bin" \
 		"$rootfs_tree/usr/lib/firmware/qcom/sm8550/"
+
+	# Default AudioReach mixer setup (stereo VA DMIC0+DMIC2 with gain
+	# headroom) and static tinyalsa tools, so a freshly flashed image boots
+	# straight into working playback and stereo capture without manual setup.
+	install -D -m 0755 -- "$fix_dir/audio/setup_audio.sh" \
+		"$rootfs_tree/usr/local/bin/setup_audio.sh"
+	install -m 0755 -- "$fix_dir/audio/bin/"* "$rootfs_tree/usr/local/bin/"
+	install -D -m 0644 -- "$fix_dir/audio/m2381-audio-setup.service" \
+		"$rootfs_tree/etc/systemd/system/m2381-audio-setup.service"
+	mkdir -p "$rootfs_tree/etc/systemd/system/multi-user.target.wants"
+	ln -sfn /etc/systemd/system/m2381-audio-setup.service \
+		"$rootfs_tree/etc/systemd/system/multi-user.target.wants/m2381-audio-setup.service"
+	install -D -m 0644 -- "$fix_dir/audio/tone3.wav" \
+		"$rootfs_tree/usr/local/share/meizu-audio/tone3.wav"
+
+	# Qualcomm remotefs (EFS) daemon: serves the modem EFS/GPT partitions
+	# over QRTR via the rmtfs_mem carveout and starts the MPSS remoteproc
+	# once storage is ready.  Triggered by udev when /dev/qcom_rmtfs_mem*
+	# appears so it runs before the modem boots; without it the modem hits
+	# the DOG watchdog ~41s after "remote processor modem is now up".
+	install -m 0755 -- "$fix_dir/rmtfs/bin/"* "$rootfs_tree/usr/local/bin/"
+	install -D -m 0644 -- "$fix_dir/rmtfs/rmtfs.service" \
+		"$rootfs_tree/etc/systemd/system/rmtfs.service"
+	install -D -m 0644 -- "$fix_dir/rmtfs/90-rmtfs.rules" \
+		"$rootfs_tree/etc/udev/rules.d/90-rmtfs.rules"
+	mkdir -p "$rootfs_tree/etc/systemd/system/multi-user.target.wants"
+	ln -sfn /etc/systemd/system/rmtfs.service \
+		"$rootfs_tree/etc/systemd/system/multi-user.target.wants/rmtfs.service"
 
 	# The entire Linux rootfs (including /home, /var and /root) lives on
 	# userdata; /root stays an ordinary directory carrying its SSH keys.
@@ -864,7 +913,8 @@ EOF
 		| grep -q '^Inode:' \
 		|| die "userdata rootfs image lacks Qualcomm meizu firmware"
 	for fw in adsp.mbn adsp.b00 adsp.b01 adsp_dtb.mbn cdsp.mbn cdsp.b00 \
-		modem.mbn modem.b00 ipa_fws.mbn; do
+		modem.mbn modem.b00 ipa_fws.mdt ipa_fws.b00 ipa_fws.b01 ipa_fws.b02 \
+		ipa_fws.b03 ipa_fws.b04; do
 		debugfs -R "stat /usr/lib/firmware/qcom/sm8550/meizu/$fw" "$WORK/userdata.raw.img" 2>/dev/null \
 			| grep -q '^Inode:' \
 			|| die "userdata rootfs image lacks Qualcomm split firmware $fw"
@@ -872,6 +922,14 @@ EOF
 	debugfs -R "cat /etc/modules-load.d/m2381-audio.conf" "$WORK/userdata.raw.img" 2>/dev/null \
 		| grep -qx 'snd_q6apm' \
 		|| die "userdata rootfs image lacks audio modules-load.d config"
+	for path in /usr/local/bin/rmtfs /usr/local/bin/qrtr-lookup \
+		/usr/local/bin/qmi_dms /etc/systemd/system/rmtfs.service \
+		/etc/udev/rules.d/90-rmtfs.rules \
+		/etc/systemd/system/multi-user.target.wants/rmtfs.service; do
+		debugfs -R "stat $path" "$WORK/userdata.raw.img" 2>/dev/null \
+			| grep -q '^Inode:' \
+			|| die "userdata rootfs image lacks rmtfs file $path"
+	done
 	debugfs -R "stat /usr/lib/firmware/ath12k/WCN7850/hw2.0/amss.bin" "$WORK/userdata.raw.img" 2>/dev/null \
 		| grep -q '^Inode:' \
 		|| die "userdata rootfs image lacks WCN7850 ath12k Wi-Fi firmware"

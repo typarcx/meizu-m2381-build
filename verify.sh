@@ -253,6 +253,8 @@ check = lambda c, m: (_ for _ in ()).throw(SystemExit('  FAIL: ' + m)) if not c 
 # into /__symbols__ at boot.  The /__symbols__ node itself must carry the
 # injected phandle that DTBO fragment@1 targets.
 # 3 labels were removed with the bogus FSA4480 mux and usb_phy pinctrl nodes.
+# v39: the 3 i2c-gpio touch pinctrl labels were removed again when Goodix moved
+# back to the hardware QUP i2c4 (622 -> 619); no bit-bang bus labels remain.
 check(len(syms) == 619, 'expected 619 natural symbols, got %d' % len(syms))
 check('arch_timer' not in syms, '__symbols__ still exports arch_timer (label left in DTS?)')
 check('spmi_bus' not in syms, '__symbols__ still exports spmi_bus')
@@ -397,11 +399,10 @@ KREL=$(cat "$KERNEL_SRC/include/config/kernel.release")
 [[ "$KREL" != *-dirty ]] \
 	|| die "kernel.release '$KREL' has a -dirty suffix; commit kernel changes"
 for m in s5kgn5sp s5kgd2sp03 s5k3p9sx s5k5e9yx04; do
-	if tar -tzf "$MODULES_ARCHIVE" | grep -q "/$m\.ko$"; then
-		die "camera module $m.ko must not be shipped (probe Oops freezes fbcon)"
-	fi
+	tar -tzf "$MODULES_ARCHIVE" | grep -q "/$m\.ko$" \
+		|| die "camera module $m.ko is missing from the module package"
 done
-ok "module package release == kernel.release ($KREL), camera modules excluded"
+ok "module package release == kernel.release ($KREL), camera modules included"
 
 # 8. The kernel modules ship as a local pacman package that owns
 #    /usr/lib/modules/<release>; userdata.img installs it with pacman at build

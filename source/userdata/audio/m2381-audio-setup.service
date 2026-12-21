@@ -1,0 +1,12 @@
+[Unit]
+Description=Meizu 20 (m2381) AudioReach default mixer setup (stereo VA DMIC)
+After=sound.target
+Wants=sound.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/setup_audio.sh
+
+[Install]
+WantedBy=multi-user.target
