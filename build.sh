@@ -397,6 +397,10 @@ for path in "$SOURCE_DIR/userdata/rmtfs/bin/rmtfs" \
 	"$SOURCE_DIR/userdata/rmtfs/90-rmtfs.rules"; do
 	[[ -s "$path" ]] || die "required rmtfs input missing or empty: $path"
 done
+for path in "$SOURCE_DIR/userdata/qbt/qbt_test" \
+	"$SOURCE_DIR/userdata/qbt/qbt.conf"; do
+	[[ -s "$path" ]] || die "required qbt input missing or empty: $path"
+done
 
 for option in CONFIG_BLK_DEV_INITRD CONFIG_RD_XZ CONFIG_RD_ZSTD CONFIG_DEVTMPFS \
 	CONFIG_SCSI_UFSHCD CONFIG_SCSI_UFS_QCOM CONFIG_EXT4_FS CONFIG_EFI_PARTITION; do
@@ -435,6 +439,8 @@ CONFIG_OPTIONS+=(--enable DRM --enable PHY_QCOM_QMP_COMBO --enable PHY_QCOM_QMP_
 # vdda2 regulator EPROBE_DEFER handling is fixed in the kernel tree.
 CONFIG_OPTIONS+=(--module VIDEO_S5KGN5SP --module VIDEO_S5KGD2SP03 \
 	--module VIDEO_S5K3P9SX --module VIDEO_S5K5E9YX04)
+# Qualcomm QFP fingerprint handler (power rail + FD/IPC GPIO events).
+CONFIG_OPTIONS+=(--module INPUT_QBT_HANDLER)
 "$KERNEL_SRC/scripts/config" --file "$KERNEL_CONFIG" "${CONFIG_OPTIONS[@]}"
 make -s -C "$KERNEL_SRC" ARCH=arm64 LLVM=1 olddefconfig
 grep -qx 'CONFIG_CC_IS_CLANG=y' "$KERNEL_CONFIG" \
@@ -456,9 +462,10 @@ done
 grep -qx '# CONFIG_USB_G_SERIAL is not set' "$KERNEL_CONFIG" \
 	|| die "CONFIG_USB_G_SERIAL must stay disabled so configfs owns the UDC"
 for option in CONFIG_VIDEO_S5KGN5SP CONFIG_VIDEO_S5KGD2SP03 \
-	CONFIG_VIDEO_S5K3P9SX CONFIG_VIDEO_S5K5E9YX04; do
+	CONFIG_VIDEO_S5K3P9SX CONFIG_VIDEO_S5K5E9YX04 \
+	CONFIG_INPUT_QBT_HANDLER; do
 	grep -qx "$option=m" "$KERNEL_CONFIG" \
-		|| die "$option must be built as a module for the camera sensors"
+		|| die "$option must be built as a module"
 done
 if [[ "$USB_SERIAL_DEBUG" -eq 1 ]]; then
 	for option in CONFIG_USB_GADGET CONFIG_USB_DWC3_DUAL_ROLE \
@@ -596,7 +603,7 @@ USERDATA_SIZE=$(partition_size userdata) || die "cannot read userdata partition 
 # inputs keep the same UUID and reuse the cached image.  Bump
 # ROOTFS_RECIPE_VERSION whenever the rootfs assembly or mke2fs options in this
 # script change.
-ROOTFS_RECIPE_VERSION="v30"
+ROOTFS_RECIPE_VERSION="v31"
 ROOT_UUID=$(python3 - "$ARCH_ROOTFS" "$MODULES_PACKAGE" "$SOURCE_DIR/userdata" \
 	"$ROOTFS_RECIPE_VERSION" <<'PY'
 import hashlib
@@ -848,6 +855,12 @@ EOF
 	ln -sfn /etc/systemd/system/rmtfs.service \
 		"$rootfs_tree/etc/systemd/system/multi-user.target.wants/rmtfs.service"
 
+	# Qualcomm QFP fingerprint handler: load qbt_handler at boot and ship
+	# the ioctl/event test tool under /usr/local/bin.
+	install -m 0755 -- "$fix_dir/qbt/qbt_test" "$rootfs_tree/usr/local/bin/qbt_test"
+	install -D -m 0644 -- "$fix_dir/qbt/qbt.conf" \
+		"$rootfs_tree/etc/modules-load.d/qbt.conf"
+
 	# The entire Linux rootfs (including /home, /var and /root) lives on
 	# userdata; /root stays an ordinary directory carrying its SSH keys.
 	install -d -m 0755 "$rootfs_tree/home"
@@ -930,6 +943,16 @@ EOF
 			| grep -q '^Inode:' \
 			|| die "userdata rootfs image lacks rmtfs file $path"
 	done
+	for path in /usr/local/bin/qbt_test /etc/modules-load.d/qbt.conf \
+		/usr/lib/modules/$MODULES_RELEASE/kernel/drivers/input/misc/qbt_handler.ko; do
+		debugfs -R "stat $path" "$WORK/userdata.raw.img" 2>/dev/null \
+			| grep -q '^Inode:' \
+			|| die "userdata rootfs image lacks qbt file $path"
+	done
+	debugfs -R "cat /etc/modules-load.d/qbt.conf" "$WORK/userdata.raw.img" 2>/dev/null \
+		| grep -qx 'qbt_handler' \
+		|| die "userdata rootfs qbt.conf does not load qbt_handler"
+
 	debugfs -R "stat /usr/lib/firmware/ath12k/WCN7850/hw2.0/amss.bin" "$WORK/userdata.raw.img" 2>/dev/null \
 		| grep -q '^Inode:' \
 		|| die "userdata rootfs image lacks WCN7850 ath12k Wi-Fi firmware"

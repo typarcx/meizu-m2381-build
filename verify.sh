@@ -255,7 +255,9 @@ check = lambda c, m: (_ for _ in ()).throw(SystemExit('  FAIL: ' + m)) if not c 
 # 3 labels were removed with the bogus FSA4480 mux and usb_phy pinctrl nodes.
 # v39: the 3 i2c-gpio touch pinctrl labels were removed again when Goodix moved
 # back to the hardware QUP i2c4 (622 -> 619); no bit-bang bus labels remain.
-check(len(syms) == 619, 'expected 619 natural symbols, got %d' % len(syms))
+# +4 labels: qbt_handler (QFP handler), fp_1v8 regulator, fp_default/fp_enable
+# pinctrl states (619 -> 623).
+check(len(syms) == 623, 'expected 623 natural symbols, got %d' % len(syms))
 check('arch_timer' not in syms, '__symbols__ still exports arch_timer (label left in DTS?)')
 check('spmi_bus' not in syms, '__symbols__ still exports spmi_bus')
 check('/abl-symbols' not in base, '/abl-symbols placeholder container must not exist')
@@ -279,7 +281,7 @@ grep -Fq "root = \"PARTUUID=$ROOT_PARTUUID\"" "$TMP/vb/bootconfig" \
 	|| die "vendor_boot bootconfig still carries $ROOT_PARTUUID_TOKEN placeholder"
 [[ $(tr -d '\r\n' < "$TMP/vb/bootconfig" | grep -c "root = \"PARTUUID=$ROOT_PARTUUID\"") -eq 1 ]] \
 	|| die "vendor_boot bootconfig root entry malformed"
-ok "vendor_boot dtb is the kernel DTB (619 natural symbols, /__symbols__ phandle injected, root=PARTUUID=$ROOT_PARTUUID)"
+ok "vendor_boot dtb is the kernel DTB (623 natural symbols, /__symbols__ phandle injected, root=PARTUUID=$ROOT_PARTUUID)"
 
 # 5. init_boot initramfs contains only /init, rebuilt from the current init.c.
 unpack_bootimg --boot_img "$DIST_DIR/$INIT_BOOT_NAME" --out "$TMP/ib" \
@@ -398,8 +400,10 @@ KREL=$(cat "$KERNEL_SRC/include/config/kernel.release")
 	|| die "module package release '$MOD_REL' != kernel.release '$KREL'"
 [[ "$KREL" != *-dirty ]] \
 	|| die "kernel.release '$KREL' has a -dirty suffix; commit kernel changes"
+MODULE_LIST=$(tar -tzf "$MODULES_ARCHIVE") \
+	|| die "cannot list module package"
 for m in s5kgn5sp s5kgd2sp03 s5k3p9sx s5k5e9yx04; do
-	tar -tzf "$MODULES_ARCHIVE" | grep -q "/$m\.ko$" \
+	grep -q "/$m\.ko$" <<<"$MODULE_LIST" \
 		|| die "camera module $m.ko is missing from the module package"
 done
 ok "module package release == kernel.release ($KREL), camera modules included"
