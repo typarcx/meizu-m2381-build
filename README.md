@@ -19,18 +19,17 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 | 内核 | Linux 7.3 主线，`ARCH=arm64 LLVM=1` |
 | 用户空间 | Arch Linux ARM64 rootfs |
 | 主入口 | `build.sh` |
-| 当前 `kernel.lock` | `5d8d7812f`（压感 + 相机 dgain 修复） |
-| 当前 `dist/` 镜像版本 | `7.3.0-g45b509e5bd0f`（IPA IMEM 映射修复，真机蜂窝数据已验证） |
+| 当前 `kernel.lock` | `e9c6ff284`（内核 `12bae2bfd`：USB Type-C dual-role / OTG Host 修复 + README 更新） |
+| 当前 `dist/` 镜像版本 | `7.3.0-g12bae2bfda33`（USB Type-C dual-role / OTG Host 修复，已刷入真机验证） |
 | 蓝牙固件 | wcn7850 `qca/hmtbtfw20.tlv` + `hmtnv20.bin` 由 rootfs 的 `linux-firmware-atheros` 包提供（不在 `source/` 专有固件内）；2026-12-22 真机配对/连接/profile 协商验证通过 |
 | 传感器栈 | 传感器组经高通 SSC 从 DSP 侧读取，依赖 rootfs 的 `libssc`（0.4.4，`/usr/local/lib`）+ `m2381-hexagon.service`（sensors PD FastRPC 隧道），不由内核 IIO 暴露；2026-12-22 六类传感器真机验证全部通过 |
-| 整机硬件状态 | 2026-12-22 真机逐项实检 35 项：已验证 26、就绪 4、受限 5（受限均为外部条件/厂商 HAL/用户态组件，非内核缺陷）；完整逐项矩阵见内核仓库 `m2381-linux/README.md` 的「整机硬件状态矩阵」 |
+| 整机硬件状态 | 2026-12-22 真机逐项实检 35 项：已验证 27、就绪 3、受限 5（受限均为外部条件/厂商 HAL/用户态组件，非内核缺陷）；完整逐项矩阵见内核仓库 `m2381-linux/README.md` 的「整机硬件状态矩阵」 |
 
-> **状态说明**：`kernel.lock` 已前移到 `5d8d7812f`，但 `dist/` 内镜像与
-> `SHA256SUMS.txt` 仍对应旧内核 `45b509e5b`，两者尚未同步。设备当前运行的就是
-> `7.3.0-g45b509e5bd0f`（蜂窝数据端到端可用，ping 0% 丢包、crash=0）。
-> 下次刷机前必须先跑 `./build.sh` 按新 `kernel.lock` 重建整套镜像并通过 `verify.sh`，
-> 再整套刷入 `boot/init_boot/vendor_boot/dtbo/vbmeta`（模块包用 `pacman -U` 更新）。
-> 直接刷旧的 `dist/` 会因内核 HEAD 与 `kernel.lock` 不符而被 `build.sh`/`verify.sh` 拒绝。
+> **状态说明**：`kernel.lock` 指向 `e9c6ff284`（内核代码提交 `12bae2bfd` 的 USB Type-C
+> dual-role / OTG Host 修复 + README 更新）；`dist/` 镜像已按 `12bae2bfd` 重建并通过
+> `verify.sh`，已刷入设备 `boot/init_boot/vendor_boot/dtbo/vbmeta`（模块包同步 `pacman -U`）。
+> 设备当前运行 `7.3.0-g12bae2bfda33`，OTG Host（键盘枚举 + 按键事件）、PD 快充、NFC 读卡、
+> 蜂窝数据均已真机验证；旧镜像（`45b509e5b` 等）仅保留作回滚参考，不再作为当前版本。
 
 ## 目录结构
 
