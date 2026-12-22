@@ -38,11 +38,14 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 > A/B 槽已由 `qbootctl` + `slot-mark.service`（开机 `qbootctl -m a`）标记成功，不再因
 > 反复复位重试耗尽落入 fastboot（`fastboot-reason:avb`）。这些改进在设备运行环境生效，
 > 未打包进 `userdata.img`（重新构建镜像不会自带）。设备侧自定义 systemd 单元已统一为去前缀的标准命名
-> （`audio-setup` / `audiod` / `cpufreq-governor` / `modem-online` / `modem-data` / `gnss` / `hexagonrpcd` /
-> `inputd` / `powerkey-policy` / `volkeyd` / `slot-mark`），drop-in 统一为 `NN-*.conf`；本仓库 `build.sh` 与
-> `source/userdata/audio/audio-setup.service` 已同步，当前 `dist/userdata.img` 仍安装旧名
-> `m2381-audio-setup.service`，下次重建生效。旧镜像（`45b509e5b`、`12bae2bfd`、`165ac2f68` 等）
-> 仅保留作回滚参考。
+> （`audiod` / `cpufreq-governor` / `modem-online` / `modem-data` / `gnss` / `hexagonrpcd` /
+> `inputd` / `powerkey-policy` / `slot-mark`），drop-in 统一为 `NN-*.conf`。设备侧后续整合：
+> `audio-setup.service` 并入 `audiod.service` 的 `ExecStartPre`，`volkeyd.service` 删除（由 `inputd` +
+> `audiod` 覆盖），`en.network`+`eth.network` 合并为 `wired.network`；`cpufreq-governor.service`
+> 经实测保留（内核默认 governor 为 `performance`）。本仓库 `build.sh` 仍只安装镜像自包含的
+> `audio-setup.service`（镜像内无 `m2381-audiod`，作为无 audiod 时的混音器默认值兜底），当前
+> `dist/userdata.img` 仍安装旧名 `m2381-audio-setup.service`，下次重建生效。旧镜像
+> （`45b509e5b`、`12bae2bfd`、`165ac2f68` 等）仅保留作回滚参考。
 
 ## 目录结构
 
