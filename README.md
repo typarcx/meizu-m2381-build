@@ -23,7 +23,7 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 | 当前 `dist/` 镜像版本 | `7.3.0-g45b509e5bd0f`（IPA IMEM 映射修复，真机蜂窝数据已验证） |
 | 蓝牙固件 | wcn7850 `qca/hmtbtfw20.tlv` + `hmtnv20.bin` 由 rootfs 的 `linux-firmware-atheros` 包提供（不在 `source/` 专有固件内）；2026-12-22 真机配对/连接/profile 协商验证通过 |
 | 传感器栈 | 传感器组经高通 SSC 从 DSP 侧读取，依赖 rootfs 的 `libssc`（0.4.4，`/usr/local/lib`）+ `m2381-hexagon.service`（sensors PD FastRPC 隧道），不由内核 IIO 暴露；2026-12-22 六类传感器真机验证全部通过 |
-| 整机硬件状态 | 2026-12-22 真机逐项实检 35 项：已验证 25、就绪 5、受限 5（受限均为外部条件/厂商 HAL/用户态组件，非内核缺陷）；完整逐项矩阵见内核仓库 `m2381-linux/README.md` 的「整机硬件状态矩阵」 |
+| 整机硬件状态 | 2026-12-22 真机逐项实检 35 项：已验证 26、就绪 4、受限 5（受限均为外部条件/厂商 HAL/用户态组件，非内核缺陷）；完整逐项矩阵见内核仓库 `m2381-linux/README.md` 的「整机硬件状态矩阵」 |
 
 > **状态说明**：`kernel.lock` 已前移到 `5d8d7812f`，但 `dist/` 内镜像与
 > `SHA256SUMS.txt` 仍对应旧内核 `45b509e5b`，两者尚未同步。设备当前运行的就是
