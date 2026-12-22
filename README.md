@@ -19,17 +19,19 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 | 内核 | Linux 7.3 主线，`ARCH=arm64 LLVM=1` |
 | 用户空间 | Arch Linux ARM64 rootfs |
 | 主入口 | `build.sh` |
-| 当前 `kernel.lock` | `e9c6ff284`（内核 `12bae2bfd`：USB Type-C dual-role / OTG Host 修复 + README 更新） |
-| 当前 `dist/` 镜像版本 | `7.3.0-g12bae2bfda33`（USB Type-C dual-role / OTG Host 修复，已刷入真机验证） |
+| 当前 `kernel.lock` | `165ac2f6802e240dbf7d13076ab1dcb44f3558c0`（内核 `165ac2f68`：defconfig 打开 `PM_DEBUG`/`PM_TEST_SUSPEND`/`DPM_WATCHDOG`，suspend 改用 `s2idle`；提交 `287991e`） |
+| 当前 `dist/` 镜像版本 | `7.3.0-g165ac2f6802e`（suspend/s2idle + 电源键策略 + Goodix 灭屏双击唤醒，已刷入真机验证） |
 | 蓝牙固件 | wcn7850 `qca/hmtbtfw20.tlv` + `hmtnv20.bin` 由 rootfs 的 `linux-firmware-atheros` 包提供（不在 `source/` 专有固件内）；2026-12-22 真机配对/连接/profile 协商验证通过 |
 | 传感器栈 | 传感器组经高通 SSC 从 DSP 侧读取，依赖 rootfs 的 `libssc`（0.4.4，`/usr/local/lib`）+ `m2381-hexagon.service`（sensors PD FastRPC 隧道），不由内核 IIO 暴露；2026-12-22 六类传感器真机验证全部通过 |
-| 整机硬件状态 | 2026-12-22 真机逐项实检 35 项：已验证 27、就绪 3、受限 5（受限均为外部条件/厂商 HAL/用户态组件，非内核缺陷）；完整逐项矩阵见内核仓库 `m2381-linux/README.md` 的「整机硬件状态矩阵」 |
+| 整机硬件状态 | 2026-12-22 真机逐项实检 37 项：已验证 29、就绪 3、受限 5（受限均为外部条件/厂商 HAL/用户态组件，非内核缺陷）；完整逐项矩阵见内核仓库 `m2381-linux/README.md` 的「整机硬件状态矩阵」 |
 
-> **状态说明**：`kernel.lock` 指向 `e9c6ff284`（内核代码提交 `12bae2bfd` 的 USB Type-C
-> dual-role / OTG Host 修复 + README 更新）；`dist/` 镜像已按 `12bae2bfd` 重建并通过
-> `verify.sh`，已刷入设备 `boot/init_boot/vendor_boot/dtbo/vbmeta`（模块包同步 `pacman -U`）。
-> 设备当前运行 `7.3.0-g12bae2bfda33`，OTG Host（键盘枚举 + 按键事件）、PD 快充、NFC 读卡、
-> 蜂窝数据均已真机验证；旧镜像（`45b509e5b` 等）仅保留作回滚参考，不再作为当前版本。
+> **状态说明**：`kernel.lock` 指向 `165ac2f6802e240dbf7d13076ab1dcb44f3558c0`（内核提交
+> `165ac2f68`：defconfig 打开 `PM_DEBUG` / `PM_TEST_SUSPEND` / `DPM_WATCHDOG`，suspend
+> 改用 `s2idle` + 电源键策略）；`dist/` 镜像已按该提交重建并通过 `verify.sh`，已刷入设备
+> `boot`（其余分区保持原 `12bae2bfd` 版本，DTS 未变），模块包 `linux-m2381-7.3.0.g165ac2f6802e-1-aarch64`
+> 已 `pacman -U` 同步。设备当前运行 `7.3.0-g165ac2f6802e`：`suspend_stats/success=5`、`fail=0`，
+> 短按熄屏进 s2idle / 唤醒恢复背光 4095，Goodix 双击 `0xCC` 触摸唤醒通过；OTG Host、PD 快充、
+> NFC 读卡、蜂窝数据沿用此前真机验证结论；旧镜像（`45b509e5b`、`12bae2bfd` 等）仅保留作回滚参考。
 
 ## 目录结构
 
