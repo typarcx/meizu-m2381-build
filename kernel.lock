@@ -1,4 +1,4 @@
 # Kernel source dependency for reproducible flash-package builds.
 # KERNEL_SRC may point at any local checkout; build.sh verifies its HEAD.
 KERNEL_REPO=https://github.com/typarcx/m2381-linux.git
-KERNEL_COMMIT=d4da4afdc1997fa201f5cbd56668a508e469b142
+KERNEL_COMMIT=
