@@ -22,6 +22,7 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 | 当前 `kernel.lock` | `5d8d7812f`（压感 + 相机 dgain 修复） |
 | 当前 `dist/` 镜像版本 | `7.3.0-g45b509e5bd0f`（IPA IMEM 映射修复，真机蜂窝数据已验证） |
 | 蓝牙固件 | wcn7850 `qca/hmtbtfw20.tlv` + `hmtnv20.bin` 由 rootfs 的 `linux-firmware-atheros` 包提供（不在 `source/` 专有固件内）；2026-12-22 真机配对/连接/profile 协商验证通过 |
+| 传感器栈 | 传感器组经高通 SSC 从 DSP 侧读取，依赖 rootfs 的 `libssc`（0.4.4，`/usr/local/lib`）+ `m2381-hexagon.service`（sensors PD FastRPC 隧道），不由内核 IIO 暴露；2026-12-22 六类传感器真机验证全部通过 |
 
 > **状态说明**：`kernel.lock` 已前移到 `5d8d7812f`，但 `dist/` 内镜像与
 > `SHA256SUMS.txt` 仍对应旧内核 `45b509e5b`，两者尚未同步。设备当前运行的就是
