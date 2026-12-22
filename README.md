@@ -22,7 +22,7 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 | 当前 `kernel.lock` | `492a246e9c4817a2242c81a013bed75d005429f5`（内核 `492a246e9`：defconfig 移除 `PM_DEBUG`/`PM_TEST_SUSPEND`/`DPM_WATCHDOG`，恢复标准配置） |
 | 当前 `dist/` 镜像版本 | `7.3.0-g492a246e9c48`（s2idle 短睡+长睡唤醒 + 电源键策略 + Goodix 灭屏手势；已刷入真机验证） |
 | 蓝牙固件 | wcn7850 `qca/hmtbtfw20.tlv` + `hmtnv20.bin` 由 rootfs 的 `linux-firmware-atheros` 包提供（不在 `source/` 专有固件内）；2026-12-22 真机配对/连接/profile 协商验证通过 |
-| 传感器栈 | 传感器组经高通 SSC 从 DSP 侧读取，依赖 rootfs 的 `libssc`（0.4.4，`/usr/local/lib`）+ `m2381-hexagon.service`（sensors PD FastRPC 隧道），不由内核 IIO 暴露；2026-12-22 六类传感器真机验证全部通过 |
+| 传感器栈 | 传感器组经高通 SSC 从 DSP 侧读取，依赖 rootfs 的 `libssc`（0.4.4，`/usr/local/lib`）+ `hexagonrpcd.service`（sensors PD FastRPC 隧道），不由内核 IIO 暴露；2026-12-22 六类传感器真机验证全部通过 |
 | 整机硬件状态 | 2026-12-22 真机逐项实检 37 项：已验证 29、就绪 3、受限 5（受限均为外部条件/厂商 HAL/用户态组件，非内核缺陷）；完整逐项矩阵见内核仓库 `m2381-linux/README.md` 的「整机硬件状态矩阵」 |
 
 > **状态说明**：`kernel.lock` 指向 `492a246e9c4817a2242c81a013bed75d005429f5`（内核提交
@@ -37,7 +37,11 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 > 真机 RTC 闹钟 50 s / 92 s 均正常 `PM: suspend exit`、`suspend_stats success=2 fail=0`、无复位。
 > A/B 槽已由 `qbootctl` + `slot-mark.service`（开机 `qbootctl -m a`）标记成功，不再因
 > 反复复位重试耗尽落入 fastboot（`fastboot-reason:avb`）。这些改进在设备运行环境生效，
-> 未打包进 `userdata.img`（重新构建镜像不会自带）。旧镜像（`45b509e5b`、`12bae2bfd`、`165ac2f68` 等）
+> 未打包进 `userdata.img`（重新构建镜像不会自带）。设备侧自定义 systemd 单元已统一为去前缀的标准命名
+> （`audio-setup` / `audiod` / `cpufreq-governor` / `modem-online` / `modem-data` / `gnss` / `hexagonrpcd` /
+> `inputd` / `powerkey-policy` / `volkeyd` / `slot-mark`），drop-in 统一为 `NN-*.conf`；本仓库 `build.sh` 与
+> `source/userdata/audio/audio-setup.service` 已同步，当前 `dist/userdata.img` 仍安装旧名
+> `m2381-audio-setup.service`，下次重建生效。旧镜像（`45b509e5b`、`12bae2bfd`、`165ac2f68` 等）
 > 仅保留作回滚参考。
 
 ## 目录结构
@@ -232,7 +236,7 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
   而不重建产物会留下"锁文件新、镜像旧"的不一致状态（见文首状态说明）。
 - **蜂窝数据（运行环境，非本仓库产物）**：真机端到端拨号依赖设备上的
   ModemManager（qcom-soc 插件 + SIM identifier reprobe 补丁）与
-  `/usr/local/bin/m2381-data-connect.sh` + `m2381-data.service` 自动连接；
+  `/usr/local/bin/m2381-data-connect.sh` + `modem-data.service` 自动连接；
   内核侧只需 `45b509e5b` 起的 IPA IMEM 映射修复。这些用户态组件当前未版本化
   在本仓库，刷机后需单独确认仍已部署。
 - **AVB**：`boot` 链分区 + `vbmeta` 聚合其余描述符，

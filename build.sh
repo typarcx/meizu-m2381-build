@@ -394,7 +394,7 @@ done
 	|| die "required AudioReach topology firmware missing or empty"
 
 for path in "$SOURCE_DIR/userdata/audio/setup_audio.sh" \
-	"$SOURCE_DIR/userdata/audio/m2381-audio-setup.service" \
+	"$SOURCE_DIR/userdata/audio/audio-setup.service" \
 	"$SOURCE_DIR/userdata/audio/bin/tinymix" \
 	"$SOURCE_DIR/userdata/audio/bin/tinyplay" \
 	"$SOURCE_DIR/userdata/audio/bin/tinycap"; do
@@ -843,11 +843,11 @@ EOF
 	install -D -m 0755 -- "$fix_dir/audio/setup_audio.sh" \
 		"$rootfs_tree/usr/local/bin/setup_audio.sh"
 	install -m 0755 -- "$fix_dir/audio/bin/"* "$rootfs_tree/usr/local/bin/"
-	install -D -m 0644 -- "$fix_dir/audio/m2381-audio-setup.service" \
-		"$rootfs_tree/etc/systemd/system/m2381-audio-setup.service"
+	install -D -m 0644 -- "$fix_dir/audio/audio-setup.service" \
+		"$rootfs_tree/etc/systemd/system/audio-setup.service"
 	mkdir -p "$rootfs_tree/etc/systemd/system/multi-user.target.wants"
-	ln -sfn /etc/systemd/system/m2381-audio-setup.service \
-		"$rootfs_tree/etc/systemd/system/multi-user.target.wants/m2381-audio-setup.service"
+	ln -sfn /etc/systemd/system/audio-setup.service \
+		"$rootfs_tree/etc/systemd/system/multi-user.target.wants/audio-setup.service"
 	install -D -m 0644 -- "$fix_dir/audio/tone3.wav" \
 		"$rootfs_tree/usr/local/share/meizu-audio/tone3.wav"
 
