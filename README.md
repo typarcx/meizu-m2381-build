@@ -235,10 +235,13 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
   注意 `dist/` 与 `SHA256SUMS.txt` 必须来自同一次构建：只更新 `kernel.lock`
   而不重建产物会留下"锁文件新、镜像旧"的不一致状态（见文首状态说明）。
 - **蜂窝数据（运行环境，非本仓库产物）**：真机端到端拨号依赖设备上的
-  ModemManager（qcom-soc 插件 + SIM identifier reprobe 补丁）与
-  `/usr/local/bin/m2381-data-connect.sh` + `modem-data.service` 自动连接；
-  内核侧只需 `45b509e5b` 起的 IPA IMEM 映射修复。这些用户态组件当前未版本化
-  在本仓库，刷机后需单独确认仍已部署。
+  ModemManager（qcom-soc 插件 + SIM identifier reprobe 补丁）、
+  `/usr/local/bin/m2381-modem-online`、`/usr/local/bin/m2381-data-connect.sh` 与
+  `modem-online.service` / `modem-data.service` 自动连接；内核侧只需 `45b509e5b`
+  起的 IPA IMEM 映射修复。无 SIM 容错与热插卡自愈由设备侧 `sim-watch.service`
+  （ModemManager D-Bus 事件驱动）和 `sim-recover.timer`（60 s 兜底，不唤醒 suspend）
+  完成，细节见 `m2381-linux/README.md`。这些用户态组件当前未版本化在本仓库，
+  刷机后需单独确认仍已部署。
 - **AVB**：`boot` 链分区 + `vbmeta` 聚合其余描述符，
   末尾 `avbtool verify_image --follow_chain_partitions` 全链验证。
 
