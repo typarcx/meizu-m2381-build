@@ -19,19 +19,22 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 | 内核 | Linux 7.3 主线，`ARCH=arm64 LLVM=1` |
 | 用户空间 | Arch Linux ARM64 rootfs |
 | 主入口 | `build.sh` |
-| 当前 `kernel.lock` | `165ac2f6802e240dbf7d13076ab1dcb44f3558c0`（内核 `165ac2f68`：defconfig 打开 `PM_DEBUG`/`PM_TEST_SUSPEND`/`DPM_WATCHDOG`，suspend 改用 `s2idle`；提交 `287991e`） |
-| 当前 `dist/` 镜像版本 | `7.3.0-g165ac2f6802e`（suspend/s2idle + 电源键策略 + Goodix 灭屏双击唤醒，已刷入真机验证） |
+| 当前 `kernel.lock` | `492a246e9c4817a2242c81a013bed75d005429f5`（内核 `492a246e9`：defconfig 移除 `PM_DEBUG`/`PM_TEST_SUSPEND`/`DPM_WATCHDOG`，恢复标准配置） |
+| 当前 `dist/` 镜像版本 | `7.3.0-g492a246e9c48`（s2idle + 电源键策略 + Goodix 灭屏手势；已刷入真机验证，长睡限制见下） |
 | 蓝牙固件 | wcn7850 `qca/hmtbtfw20.tlv` + `hmtnv20.bin` 由 rootfs 的 `linux-firmware-atheros` 包提供（不在 `source/` 专有固件内）；2026-12-22 真机配对/连接/profile 协商验证通过 |
 | 传感器栈 | 传感器组经高通 SSC 从 DSP 侧读取，依赖 rootfs 的 `libssc`（0.4.4，`/usr/local/lib`）+ `m2381-hexagon.service`（sensors PD FastRPC 隧道），不由内核 IIO 暴露；2026-12-22 六类传感器真机验证全部通过 |
 | 整机硬件状态 | 2026-12-22 真机逐项实检 37 项：已验证 29、就绪 3、受限 5（受限均为外部条件/厂商 HAL/用户态组件，非内核缺陷）；完整逐项矩阵见内核仓库 `m2381-linux/README.md` 的「整机硬件状态矩阵」 |
 
-> **状态说明**：`kernel.lock` 指向 `165ac2f6802e240dbf7d13076ab1dcb44f3558c0`（内核提交
-> `165ac2f68`：defconfig 打开 `PM_DEBUG` / `PM_TEST_SUSPEND` / `DPM_WATCHDOG`，suspend
-> 改用 `s2idle` + 电源键策略）；`dist/` 镜像已按该提交重建并通过 `verify.sh`，已刷入设备
-> `boot`（其余分区保持原 `12bae2bfd` 版本，DTS 未变），模块包 `linux-m2381-7.3.0.g165ac2f6802e-1-aarch64`
-> 已 `pacman -U` 同步。设备当前运行 `7.3.0-g165ac2f6802e`：`suspend_stats/success=5`、`fail=0`，
-> 短按熄屏进 s2idle / 唤醒恢复背光 4095，Goodix 双击 `0xCC` 触摸唤醒通过；OTG Host、PD 快充、
-> NFC 读卡、蜂窝数据沿用此前真机验证结论；旧镜像（`45b509e5b`、`12bae2bfd` 等）仅保留作回滚参考。
+> **状态说明**：`kernel.lock` 指向 `492a246e9c4817a2242c81a013bed75d005429f5`（内核提交
+> `492a246e9`：defconfig 移除 `PM_DEBUG` / `PM_TEST_SUSPEND` / `DPM_WATCHDOG`，恢复标准配置；
+> 此前 `165ac2f68` 引入的 `s2idle` + 电源键策略保留）；`dist/` 镜像已按该提交重建并通过
+> `verify.sh`，已刷入设备 `boot/init_boot/vendor_boot/dtbo/vbmeta`，模块包
+> `linux-m2381-7.3.0.g492a246e9c48-1-aarch64` 已 `pacman -U` 同步。设备当前运行
+> `7.3.0-g492a246e9c48`：`/sys/power/pm_test`、`pm_debug_messages` 节点已消失，`CONFIG_PM_DEBUG is not set`；
+> 短时（6–7 s）s2idle 唤醒与普通重启正常。**已知限制**：RTC 闹钟唤醒或长睡约 1–2 分钟会硬复位
+> （无 kernel panic），且多次复位后 A/B 槽重试耗尽进入 fastboot（`fastboot-reason:avb`，需 fastboot
+> 重刷恢复）；长睡唤醒路径与槽位成功标记待继续处理。旧镜像（`45b509e5b`、`12bae2bfd`、`165ac2f68` 等）
+> 仅保留作回滚参考。
 
 ## 目录结构
 
