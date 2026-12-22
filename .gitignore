@@ -8,6 +8,7 @@
 /dist/
 /dist-debug/
 /source/.android-arch-build.*/
+SHA256SUMS.txt
 SHA256SUMS-debug.txt
 
 # Intermediate build trees and logs

@@ -43,7 +43,6 @@ source/
   vendor_boot/{cmdline,bootconfig}
   userdata/                       # 整套 Linux rootfs 的构建素材
     root/.ssh/authorized_keys     # 将安装到 rootfs 内 /root/.ssh/ 的 SSH 公钥
-SHA256SUMS.txt                    # 最近一次产物的校验清单
 ```
 
 构建/校验脚本（`build.sh` / `setup.sh` / `verify.sh`）放在仓库根目录；`source/` 下
@@ -65,6 +64,7 @@ sshd 与 systemd-networkd 使用 Arch rootfs 自带的启用项。最终生成�
 | `source/vendor_boot/dtb` | 内核编译产物，由脚本写入 |
 | `dist/*.img` | 最终 6 个刷机镜像 |
 | `dist/*.pkg.tar.zst` | 内核模块 pacman 本地包（镜像内已预装同版本） |
+| `SHA256SUMS.txt` / `SHA256SUMS-debug.txt` | 最近一次构建产物的校验清单，由 `build.sh` 生成、`verify.sh` 回读，随镜像只留本地 |
 
 ## 获取代码
 
