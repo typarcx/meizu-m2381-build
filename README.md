@@ -93,9 +93,13 @@ cd meizu-m2381-build
 
 外部凭据：`~/.local/share/meizu-m2381-avb/boot-arch-key.pem`（自签 AVB 密钥）。
 
-内核配置要求：`CONFIG_BLK_DEV_INITRD`、`CONFIG_RD_XZ`、`CONFIG_RD_ZSTD`、`CONFIG_DEVTMPFS`、
-`CONFIG_SCSI_UFSHCD`、`CONFIG_SCSI_UFS_QCOM`、`CONFIG_EXT4_FS`、
-`CONFIG_EFI_PARTITION` 内建，`CONFIG_CMDLINE` 为空且 `CONFIG_CMDLINE_FORCE` 关闭。
+内核配置：`.config` 不由用户自备——`build.sh` 每次构建都先从内核仓库入库的
+`arch/arm64/configs/m2381_defconfig` 重新生成它（`.config` 被内核树 `.gitignore`
+忽略），再叠加 `CONFIG_BOOT_CONFIG`、USB gadget、四路相机等必需选项并 `olddefconfig`
+校验，因此换机器 clone 后即可构建。要求 `CONFIG_BLK_DEV_INITRD`、`CONFIG_RD_XZ`、
+`CONFIG_RD_ZSTD`、`CONFIG_DEVTMPFS`、`CONFIG_SCSI_UFSHCD`、`CONFIG_SCSI_UFS_QCOM`、
+`CONFIG_EXT4_FS`、`CONFIG_EFI_PARTITION` 内建，`CONFIG_CMDLINE` 为空且
+`CONFIG_CMDLINE_FORCE` 关闭。
 
 ## 用法
 

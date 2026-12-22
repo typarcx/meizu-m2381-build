@@ -6,6 +6,7 @@ WORKSPACE="$BASE_DIR"
 SOURCE_DIR="$WORKSPACE/source"
 OEM_DIR="${OEM_DIR:-$(dirname -- "$WORKSPACE")/原厂}"
 KERNEL_SRC="${KERNEL_SRC:-$(dirname -- "$WORKSPACE")/m2381-linux}"
+KERNEL_DEFCONFIG="$KERNEL_SRC/arch/arm64/configs/m2381_defconfig"
 KERNEL_CONFIG="$KERNEL_SRC/.config"
 KERNEL_IMAGE="$KERNEL_SRC/arch/arm64/boot/Image"
 KERNEL_DTB="$KERNEL_SRC/arch/arm64/boot/dts/qcom/sm8550-meizu-m2381.dtb"
@@ -345,7 +346,16 @@ KERNEL_SRC_HEAD=$(git -C "$KERNEL_SRC" rev-parse HEAD 2>/dev/null) \
 [[ -z "$(git -C "$KERNEL_SRC" status --porcelain --untracked-files=no)" ]] \
 	|| die "kernel source tree has uncommitted changes; commit them so KERNEL_RELEASE has no -dirty suffix"
 
-for path in "$KERNEL_CONFIG" "$ARCH_ROOTFS" "$ARCH_ROOTFS.sig" "$MODULES_ARCHIVE" \
+# Regenerate .config from the versioned defconfig so the build depends only on
+# committed content, not on an untracked local .config.  .config is gitignored,
+# so regenerating it does not dirty the tracked tree.
+[[ -s "$KERNEL_DEFCONFIG" ]] \
+	|| die "kernel defconfig missing or empty: $KERNEL_DEFCONFIG"
+make -s -C "$KERNEL_SRC" ARCH=arm64 LLVM=1 KCONFIG_CONFIG="$KERNEL_CONFIG" m2381_defconfig
+[[ -s "$KERNEL_CONFIG" ]] \
+	|| die "failed to generate .config from $KERNEL_DEFCONFIG"
+
+for path in "$ARCH_ROOTFS" "$ARCH_ROOTFS.sig" "$MODULES_ARCHIVE" \
 	"$DTBO_SOURCE" "$INIT_SOURCE" "$OEM_DIR/rawprogram0.xml" "$OEM_BOOT" "$OEM_INIT_BOOT" \
 	"$OEM_VENDOR_BOOT" "$AVB_KEY" \
 	"$VENDOR_BOOT_DIR/bootconfig" "$VENDOR_BOOT_DIR/cmdline" \
