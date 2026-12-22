@@ -35,7 +35,7 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 > 根因是 s2idle 下 `cpuidle/state1`（PSCI power-collapse）丢弃 SPMI/PMIC 唤醒路由；
 > `m2381-powerkey-policy` 进入 s2idle 前临时禁用全部 CPU `cpuidle/state1+`、resume 后恢复，
 > 真机 RTC 闹钟 50 s / 92 s 均正常 `PM: suspend exit`、`suspend_stats success=2 fail=0`、无复位。
-> A/B 槽已由 `qbootctl` + `m2381-slot-mark.service`（开机 `qbootctl -m a`）标记成功，不再因
+> A/B 槽已由 `qbootctl` + `slot-mark.service`（开机 `qbootctl -m a`）标记成功，不再因
 > 反复复位重试耗尽落入 fastboot（`fastboot-reason:avb`）。这些改进在设备运行环境生效，
 > 未打包进 `userdata.img`（重新构建镜像不会自带）。旧镜像（`45b509e5b`、`12bae2bfd`、`165ac2f68` 等）
 > 仅保留作回滚参考。
