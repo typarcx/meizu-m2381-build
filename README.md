@@ -19,6 +19,15 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 | 内核 | Linux 7.3 主线，`ARCH=arm64 LLVM=1` |
 | 用户空间 | Arch Linux ARM64 rootfs |
 | 主入口 | `build.sh` |
+| 当前 `kernel.lock` | `5d8d7812f`（压感 + 相机 dgain 修复） |
+| 当前 `dist/` 镜像版本 | `7.3.0-g45b509e5bd0f`（IPA IMEM 映射修复，真机蜂窝数据已验证） |
+
+> **状态说明**：`kernel.lock` 已前移到 `5d8d7812f`，但 `dist/` 内镜像与
+> `SHA256SUMS.txt` 仍对应旧内核 `45b509e5b`，两者尚未同步。设备当前运行的就是
+> `7.3.0-g45b509e5bd0f`（蜂窝数据端到端可用，ping 0% 丢包、crash=0）。
+> 下次刷机前必须先跑 `./build.sh` 按新 `kernel.lock` 重建整套镜像并通过 `verify.sh`，
+> 再整套刷入 `boot/init_boot/vendor_boot/dtbo/vbmeta`（模块包用 `pacman -U` 更新）。
+> 直接刷旧的 `dist/` 会因内核 HEAD 与 `kernel.lock` 不符而被 `build.sh`/`verify.sh` 拒绝。
 
 ## 目录结构
 
@@ -202,8 +211,15 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
   rootfs；`/root` 是 rootfs 内的普通目录；`init.c` 启动时修复 rootfs 的 ext4 journal
   extent 校验和；不改 GPT。
 - **内核升级**：构建前提交内核改动并更新 `kernel.lock`（保证无 `-dirty`），
-  刷 `boot` + 在设备上 `pacman -U` 新模块包即可；仅 DTS/DTB 变化时才需追加
-  `vendor_boot/vbmeta`（及依赖新符号的 `dtbo`）。
+  重跑 `build.sh` 生成整套产物后刷 `boot` + 在设备上 `pacman -U` 新模块包即可；
+  仅 DTS/DTB 变化时才需追加 `vendor_boot/vbmeta`（及依赖新符号的 `dtbo`）。
+  注意 `dist/` 与 `SHA256SUMS.txt` 必须来自同一次构建：只更新 `kernel.lock`
+  而不重建产物会留下"锁文件新、镜像旧"的不一致状态（见文首状态说明）。
+- **蜂窝数据（运行环境，非本仓库产物）**：真机端到端拨号依赖设备上的
+  ModemManager（qcom-soc 插件 + SIM identifier reprobe 补丁）与
+  `/usr/local/bin/m2381-data-connect.sh` + `m2381-data.service` 自动连接；
+  内核侧只需 `45b509e5b` 起的 IPA IMEM 映射修复。这些用户态组件当前未版本化
+  在本仓库，刷机后需单独确认仍已部署。
 - **AVB**：`boot` 链分区 + `vbmeta` 聚合其余描述符，
   末尾 `avbtool verify_image --follow_chain_partitions` 全链验证。
 
