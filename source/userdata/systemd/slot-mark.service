@@ -1,0 +1,12 @@
+[Unit]
+Description=Mark active A/B slot successful (qbootctl)
+After=local-fs.target
+ConditionPathExists=/usr/local/bin/qbootctl
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/qbootctl -m a
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

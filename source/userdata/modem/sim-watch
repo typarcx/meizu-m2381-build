@@ -1,0 +1,78 @@
+#!/bin/sh
+# SIM hot-plug recovery for m2381.
+#
+# Two trigger paths share the same idempotent check:
+#   * default: listen to ModemManager D-Bus signals (event driven)
+#   * --check: one-shot check invoked by sim-recover.timer (fallback, does not
+#     wake the system from suspend)
+#
+# No SIM present is an expected state: silently exit 0 (and clear the
+# provisioning marker so a newly inserted SIM gets provisioned).
+# SIM present without a provisioning marker: re-run the proven modem-bringup
+# provisioning path and restart modem-data.
+MARKER=/run/modem-provisioned
+STAMP=/run/modem-recover.last
+LOCK=/run/modem-recover.lock
+MIN_INTERVAL=60
+QM="timeout 8 qmicli -d qrtr://0 -p"
+
+log() { echo "sim-watch: $*"; }
+
+has_present_sim() {
+    $QM --uim-get-card-status 2>/dev/null | grep -q "Card state: 'present'"
+}
+
+# An in-flight modem-bringup run (manual restart, boot, or a hot-plug recovery
+# already in progress) has not written the marker yet — do not interrupt it.
+modem_online_busy() {
+    state=$(systemctl show -p ActiveState modem-bringup.service 2>/dev/null | cut -d= -f2)
+    case "$state" in
+        activating|reloading|deactivating) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+check() (
+    flock -n 9 || exit 0
+    if has_present_sim; then
+        [ -e "$MARKER" ] && exit 0
+        modem_online_busy && exit 0
+        now=$(date +%s)
+        last=0
+        [ -f "$STAMP" ] && last=$(cat "$STAMP" 2>/dev/null || echo 0)
+        [ $((now - last)) -lt $MIN_INTERVAL ] && exit 0
+        echo "$now" > "$STAMP"
+        log "SIM present but not provisioned; recovering (modem-bringup + modem-data)"
+        if systemctl restart modem-bringup.service && [ -e "$MARKER" ]; then
+            systemctl restart modem-data.service || log "modem-data restart failed"
+            # gnss Requires=modem-bringup, so the restart above stops it; it must
+            # be started again (try-restart would skip an inactive gnss).
+            systemctl restart gnss.service >/dev/null 2>&1 || true
+            log "recovery complete: SIM provisioned"
+        else
+            log "recovery attempt did not provision SIM; will retry after ${MIN_INTERVAL}s"
+        fi
+    else
+        if [ -e "$MARKER" ]; then
+            rm -f "$MARKER"
+            log "no SIM present; cleared provisioning marker"
+        fi
+    fi
+) 9>"$LOCK"
+
+if [ "$1" = "--check" ]; then
+    check
+    exit 0
+fi
+
+trap 'exit 0' TERM INT
+log "watching ModemManager D-Bus signals"
+dbus-monitor --system "type='signal',path_namespace='/org/freedesktop/ModemManager1'" |
+while IFS= read -r line; do
+    case "$line" in
+        *member=StateChanged*|*'"Sim"'*|*'"SimSlots"'*|*'"State"'*|*'"StateFailedReason"'*)
+            sleep 2
+            check
+            ;;
+    esac
+done

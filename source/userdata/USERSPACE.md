@@ -1,0 +1,61 @@
+# m2381 userspace services, scripts and configs
+
+归属原则：内核、设备树与内核驱动源码归 `m2381-linux`；设备运行所需的服务、
+脚本、用户态程序源码与配置归本仓 `source/userdata/`，按组件分目录，与既有
+`audio/`、`rmtfs/`、`qbt/` 保持一致。
+
+## 目录与目标路径映射
+
+| 源文件（本目录） | 设备目标路径 | 说明 |
+|---|---|---|
+| `camera/m2381-cam` | `/usr/local/bin/m2381-cam` | 纯开源软件 ISP：自动发现 media 拓扑、采 10-bit packed Bayer、去马赛克/AWB/JPEG |
+| `modem/m2381-gnss` | `/usr/local/bin/m2381-gnss` | QMI LOC over QRTR 定位守护进程，解析 SV_INFO 输出追踪星数 |
+| `modem/modem-bringup` | `/usr/local/bin/modem-bringup` | remoteproc + QMI online + USIM provisioning（无卡正常退出、真故障失败） |
+| `modem/modem-data` | `/usr/local/bin/modem-data` | ModemManager/Bearer 拨号与默认路由、DNS |
+| `modem/sim-watch` | `/usr/local/bin/sim-watch` | D-Bus 事件驱动 SIM 热插自愈；`--check` 供 timer 兜底调用 |
+| `modem/modem.target` | `/etc/systemd/system/modem.target` | 蜂窝栈一键入口，配合四单元 `PartOf=modem.target` |
+| `modem/{modem-bringup,modem-data,gnss,sim-watch}.service` | `/etc/systemd/system/` | 蜂窝与定位单元 |
+| `modem/{sim-recover.service,sim-recover.timer}` | `/etc/systemd/system/` | 60 s 兜底检查，`WakeSystem=false`，不唤醒 suspend |
+| `modem/10-modem-bringup.conf` | `/etc/systemd/system/ModemManager.service.d/` | `After=modem-bringup.service` |
+| `powerkey/m2381-powerkey-policy.c` | 编译为 `/usr/local/bin/m2381-powerkey-policy` | 电源键策略 + s2idle 前后临时禁用/恢复 `cpuidle/state1+`（用户态程序源码，非内核驱动） |
+| `powerkey/powerkey-policy.service` | `/etc/systemd/system/powerkey-policy.service` | 开机拉起电源键策略守护进程 |
+| `systemd/{audiod,inputd,cpufreq-governor,hexagonrpcd,slot-mark,tqftpserv}.service` | `/etc/systemd/system/` | 音频/输入/调频/SPSC/槽位标记/TFTP 服务 |
+| `systemd/wired.network` | `/etc/systemd/network/wired.network` | `en*`/`eth*` DHCP，取代旧 `en.network` + `eth.network` |
+| `systemd/10-watchdog.conf` | `/etc/systemd/system.conf.d/10-watchdog.conf` | `RuntimeWatchdogSec=30s` + `RebootWatchdogSec=2min`，配合 `CONFIG_SOFT_WATCHDOG=y` |
+
+既有 `audio/setup_audio.sh`、`rmtfs/rmtfs.service` 已由 `build.sh` 安装，本目录不重复收录。
+
+## 编译与部署（在设备 root 下执行）
+
+```sh
+# 编译电源键策略（需要 cc/gcc）
+cc -O2 -Wall -Wextra -o /usr/local/bin/m2381-powerkey-policy \
+   source/userdata/powerkey/m2381-powerkey-policy.c
+
+# 拷贝脚本与单元（示例：从本仓库同步到设备）
+install -m 0755 source/userdata/camera/m2381-cam /usr/local/bin/
+for f in m2381-gnss modem-bringup modem-data sim-watch; do
+    install -m 0755 "source/userdata/modem/$f" "/usr/local/bin/$f"
+done
+install -m 0644 source/userdata/modem/*.service \
+                 source/userdata/modem/*.target \
+                 source/userdata/modem/*.timer \
+                 /etc/systemd/system/
+install -D -m 0644 source/userdata/modem/10-modem-bringup.conf \
+                   /etc/systemd/system/ModemManager.service.d/10-modem-bringup.conf
+install -m 0644 source/userdata/powerkey/powerkey-policy.service \
+                 source/userdata/systemd/*.service /etc/systemd/system/
+install -D -m 0644 source/userdata/systemd/10-watchdog.conf \
+                   /etc/systemd/system.conf.d/10-watchdog.conf
+install -D -m 0644 source/userdata/systemd/wired.network \
+                   /etc/systemd/network/wired.network
+systemctl daemon-reload
+```
+
+部署只覆盖文件并 `daemon-reload`，不会自动 enable/start/restart 服务或重启系统；
+需要生效时按实际情况对单个单元执行 `systemctl enable --now <unit>` 或
+`systemctl restart modem.target`。切勿触碰 slot b，保持 `slot-mark.service` 正常标记
+A 槽成功（`qbootctl -m a`），避免掉入 fastboot。
+
+> `build.sh` 目前只把 `audio/`、`rmtfs/`、`qbt/` 等既有素材装入 `dist/userdata.img`；
+> 本目录是上述设备侧组件的版本化权威副本，刷机后需按本文部署到设备。

@@ -1,0 +1,151 @@
+#!/bin/sh
+# modem-bringup: bring the m2381 modem online (remoteproc + tqftpserv MCFG) and provision the
+# USIM application(s) present in the tray.
+#
+# Exit semantics:
+#   0  modem online, and either provisioning is ready or no SIM is inserted
+#      (empty tray / no ATR is a normal state, not a service failure)
+#   1  real failure: remoteproc unavailable or not running, modem does not
+#      reach online, or a present SIM never reaches provisioning ready
+STATE=/sys/class/remoteproc/remoteproc0/state
+MARKER=/run/modem-provisioned
+QM="timeout 15 qmicli -d qrtr://0 -p"
+AID1=A0000000871002FF86FF0389FFFFFFFF
+AID2=A0000000871002FF86FFFF89FFFFFFFF
+
+log() { echo "modem-bringup: $*"; }
+err() { echo "modem-bringup: $*" >&2; }
+
+rm -f "$MARKER"
+
+# The remoteproc state node must exist and be writable. Missing/non-writable
+# means the modem remoteproc driver failed to probe -- a real fault.
+if [ ! -e "$STATE" ]; then
+    err "remoteproc state node $STATE missing (qcom_q6v5_pas modem not probed?)"
+    exit 1
+fi
+if [ ! -w "$STATE" ]; then
+    err "remoteproc state node $STATE not writable"
+    exit 1
+fi
+
+# Restart modem remoteproc so it fetches MCFG config via tqftpserv.
+# On a cold boot the remoteproc may still be offline/stopped; writing "stop"
+# in that state fails (EINVAL), so only stop when it is actually running.
+cur=$(cat "$STATE" 2>/dev/null)
+if [ "$cur" = "running" ]; then
+    echo stop > "$STATE" 2>/dev/null || { err "failed to stop modem remoteproc"; exit 1; }
+    k=0
+    while [ $k -lt 20 ] && [ "$(cat "$STATE" 2>/dev/null)" = "running" ]; do
+        sleep 0.5
+        k=$((k+1))
+    done
+fi
+echo start > "$STATE" 2>/dev/null || { err "failed to start modem remoteproc"; exit 1; }
+k=0
+while [ $k -lt 40 ] && [ "$(cat "$STATE" 2>/dev/null)" != "running" ]; do
+    sleep 0.5
+    k=$((k+1))
+done
+if [ "$(cat "$STATE" 2>/dev/null)" != "running" ]; then
+    err "modem remoteproc did not reach running state (state=$(cat "$STATE" 2>/dev/null))"
+    exit 1
+fi
+
+# Wait until QMI reports online; wall-clock bounded.
+deadline=$(( $(date +%s) + 60 ))
+online=0
+while [ "$(date +%s)" -lt "$deadline" ]; do
+    if $QM --dms-get-operating-mode 2>/dev/null | grep -q "'online'"; then
+        online=1
+        break
+    fi
+    $QM --dms-set-operating-mode=online >/dev/null 2>&1
+    sleep 1
+done
+if [ "$online" -ne 1 ]; then
+    err "modem did not reach online mode within 60s"
+    $QM --dms-get-operating-mode 2>&1 | head -5 >&2
+    exit 1
+fi
+$QM --loc-set-engine-lock=none >/dev/null 2>&1
+
+# Detect which slots hold a usable card. An empty slot or a card that never
+# answers ATR reports `Card state: 'error: no-atr-received (3)'`.
+present_slots=""
+j=0
+while [ $j -lt 6 ]; do
+    card_status=$($QM --uim-get-card-status 2>/dev/null)
+    present_slots=$(printf '%s\n' "$card_status" | awk '
+        /^Slot \[[0-9]+\]:/ {
+            s=$0; sub(/^Slot \[/,"",s); sub(/\].*/,"",s); slot=s; next
+        }
+        /Card state: .present./ { if (slot != "") print slot }
+    ')
+    [ -n "$present_slots" ] && break
+    sleep 1
+    j=$((j+1))
+done
+
+if [ -z "$present_slots" ]; then
+    log "no usable USIM in slot 1/2 (absent or no ATR), skipping provisioning"
+    exit 0
+fi
+present_list=$(printf '%s' "$present_slots" | tr '\n' ' ')
+log "SIM present in slot(s): $present_list"
+
+# This image has no OEM qcril. Activate the USIM application of each present
+# slot explicitly. Slot 1: China Telecom USIM AID; slot 2: CBN secondary AID.
+$QM --uim-reset >/dev/null 2>&1
+sleep 1
+
+status=""
+ready=0
+deadline=$(( $(date +%s) + 60 ))
+while [ "$(date +%s)" -lt "$deadline" ]; do
+    for slot in $present_slots; do
+        case "$slot" in
+            1) $QM --uim-change-provisioning-session=session-type=primary-gw-provisioning,activate=yes,slot=1,aid=$AID1 >/dev/null 2>&1 ;;
+            2) $QM --uim-change-provisioning-session=session-type=secondary-gw-provisioning,activate=yes,slot=2,aid=$AID2 >/dev/null 2>&1 ;;
+        esac
+    done
+    sleep 2
+    status=$($QM --uim-get-card-status 2>/dev/null)
+
+    # Every present slot must report Application state ready...
+    ready_slots=$(printf '%s\n' "$status" | awk '
+        /^Slot \[[0-9]+\]:/ {
+            s=$0; sub(/^Slot \[/,"",s); sub(/\].*/,"",s); slot=s; next
+        }
+        /Application state: .ready./ { if (slot != "" && !(slot in seen)) { seen[slot]=1; print slot } }
+    ')
+    missing=0
+    for slot in $present_slots; do
+        printf '%s\n' "$ready_slots" | grep -qx "$slot" || missing=1
+    done
+    [ "$missing" -eq 0 ] || continue
+
+    # ...and be bound to the expected GW provisioning session for its slot.
+    gw_ok=1
+    for slot in $present_slots; do
+        case "$slot" in
+            1) printf '%s\n' "$status" | grep -q "Primary GW:.*slot '1'" || gw_ok=0 ;;
+            2) printf '%s\n' "$status" | grep -q "Secondary GW:.*slot '2'" || gw_ok=0 ;;
+        esac
+    done
+    if [ "$gw_ok" -eq 1 ]; then
+        ready=1
+        break
+    fi
+done
+
+if [ "$ready" -ne 1 ]; then
+    err "USIM provisioning did not reach ready state for slot(s): $present_list"
+    printf '%s\n' "$status" >&2
+    exit 1
+fi
+
+echo "USIM provisioning ready: slot(s) $present_list"
+$QM --nas-get-serving-system 2>/dev/null | grep -E "Registration state:|MCC:|MNC:|Status:"
+: > "$MARKER"
+exit 0

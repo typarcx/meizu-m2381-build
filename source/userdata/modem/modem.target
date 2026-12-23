@@ -1,0 +1,4 @@
+[Unit]
+Description=Modem stack (bring-up + data + GNSS + SIM hot-plug watch)
+Wants=modem-bringup.service modem-data.service gnss.service sim-watch.service
+After=modem-bringup.service modem-data.service gnss.service sim-watch.service

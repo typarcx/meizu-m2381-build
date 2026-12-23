@@ -1,0 +1,14 @@
+[Unit]
+Description=Watch ModemManager for SIM insertion and recover modem data path
+After=ModemManager.service modem-bringup.service
+PartOf=modem.target
+Wants=ModemManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/sim-watch
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

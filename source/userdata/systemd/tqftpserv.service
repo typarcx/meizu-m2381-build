@@ -1,0 +1,13 @@
+[Unit]
+Description=Qualcomm TFTP firmware service (tqftpserv)
+After=local-fs.target
+Before=hexagonrpcd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/tqftpserv -d
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Set CPUFreq governor to schedutil
+After=sysinit.target
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for p in /sys/devices/system/cpu/cpufreq/policy*; do echo schedutil > "$p/scaling_governor"; done'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

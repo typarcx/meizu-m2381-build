@@ -38,7 +38,9 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 > 真机 RTC 闹钟 50 s / 92 s 均正常 `PM: suspend exit`、`suspend_stats success=2 fail=0`、无复位。
 > A/B 槽已由 `qbootctl` + `slot-mark.service`（开机 `qbootctl -m a`）标记成功，不再因
 > 反复复位重试耗尽落入 fastboot（`fastboot-reason:avb`）。这些改进在设备运行环境生效，
-> 未打包进 `userdata.img`（重新构建镜像不会自带）。设备侧自定义 systemd 单元已统一为去前缀的标准命名
+> 现已版本化在本仓 `source/userdata/`（含 `m2381-powerkey-policy.c` 源码，属用户态程序，不归内核仓），
+> 但 `build.sh` 目前不自动装入 `userdata.img`，刷机后需按 `source/userdata/USERSPACE.md` 部署。
+> 设备侧自定义 systemd 单元已统一为去前缀的标准命名
 > （`audiod` / `cpufreq-governor` / `modem-bringup` / `modem-data` / `gnss` / `hexagonrpcd` /
 > `inputd` / `powerkey-policy` / `slot-mark`），drop-in 统一为 `NN-*.conf`。设备侧后续整合：
 > `audio-setup.service` 并入 `audiod.service` 的 `ExecStartPre`，`volkeyd.service` 删除（由 `inputd` +
@@ -64,13 +66,19 @@ source/
   vendor_boot/{cmdline,bootconfig}
   userdata/                       # 整套 Linux rootfs 的构建素材
     root/.ssh/authorized_keys     # 将安装到 rootfs 内 /root/.ssh/ 的 SSH 公钥
+    audio/ rmtfs/ qbt/            # build.sh 自动装入 userdata.img 的既有素材
+    camera/ modem/ powerkey/ systemd/   # 设备侧服务/脚本/用户态程序源码的版本化副本
+    USERSPACE.md                  # 上述组件的部署映射与编译/安装说明
 ```
 
 构建/校验脚本（`build.sh` / `setup.sh` / `verify.sh`）放在仓库根目录；`source/` 下
-只放需要打包进对应分区的文件，按 `boot/`、`init_boot/`、`vendor_boot/`、`dtbo/`、
-`vbmeta/`、`userdata/` 分区分类（OEM `super` 分区不再使用）。`source/userdata/` 存放
+按 `boot/`、`init_boot/`、`vendor_boot/`、`dtbo/`、`vbmeta/`、`userdata/` 分区分类
+（OEM `super` 分区不再使用），只放属于对应分区的文件。`source/userdata/` 存放
 整套 Linux rootfs 的构建素材（根文件系统归档、内核模块包、固件、getty/网络配置、
-将安装到 `/root/.ssh/authorized_keys` 的 root 公钥）；USB gadget 由 `init_boot` 的
+将安装到 `/root/.ssh/authorized_keys` 的 root 公钥）；其中 `audio/`、`rmtfs/`、`qbt/`
+由 `build.sh` 自动装入镜像，新增的 `camera/`、`modem/`、`powerkey/`、`systemd/`
+为设备侧服务/脚本与用户态程序源码的版本化权威副本，按 `USERSPACE.md` 部署，
+`build.sh` 暂不自动装入。USB gadget 由 `init_boot` 的
 `init.c` 在启动早期通过 configfs 创建，rootfs 内不再安装任何自定义 `.sh` 运行时脚本，
 sshd 与 systemd-networkd 使用 Arch rootfs 自带的启用项。最终生成的镜像与内核模块包统一放入 `dist/`
 （调试变体为 `dist-debug/`），体积较大，按 `.gitignore` 仅保留在本地，不进版本控制。
@@ -246,8 +254,9 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
   `modem-bringup.service` / `modem-data.service` 自动连接；内核侧只需 `45b509e5b`
   起的 IPA IMEM 映射修复。无 SIM 容错与热插卡自愈由设备侧 `sim-watch.service`
   （ModemManager D-Bus 事件驱动）和 `sim-recover.timer`（60 s 兜底，不唤醒 suspend）
-  完成，细节见 `m2381-linux/README.md`。这些用户态组件当前未版本化在本仓库，
-  刷机后需单独确认仍已部署。
+  完成，细节见 `m2381-linux/README.md`。这些用户态组件现已版本化在本仓
+  `source/userdata/{camera,modem,powerkey,systemd}/`，刷机后按 `source/userdata/USERSPACE.md`
+  部署确认（内核/驱动源码归 `m2381-linux`，服务/脚本归本仓）。
   2026-12-23 三项原红色边界已闭环：① 看门狗——APSS 硬件看门狗未由 bootloader/DT 暴露，
   `2e763fc46` 启用 `CONFIG_SOFT_WATCHDOG=y` + 设备 `RuntimeWatchdogSec=30s`，`/dev/watchdog0`
   实测被 PID1 周期喂狗、RTC 20 s 挂起不误复位；② GNSS——高通 GNSS 位于 modem 侧经 QMI LOC over QRTR

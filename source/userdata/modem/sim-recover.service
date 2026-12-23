@@ -1,0 +1,7 @@
+[Unit]
+Description=One-shot SIM recovery check (fallback for sim-watch)
+After=ModemManager.service modem-bringup.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/sim-watch --check

@@ -1,0 +1,14 @@
+[Unit]
+Description=Audio policy daemon (mixer defaults + stream volume + org.m2381.Audio1)
+After=dbus.service sound.target
+Wants=sound.target
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/bin/setup_audio.sh
+ExecStart=/usr/local/bin/m2381-audiod
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

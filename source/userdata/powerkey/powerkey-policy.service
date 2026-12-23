@@ -1,0 +1,12 @@
+[Unit]
+Description=Power key policy (short press: screen off/on; long press: power off)
+After=systemd-logind.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/m2381-powerkey-policy
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

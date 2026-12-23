@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""M2381 GNSS tool: raw QMI-over-QRTR LOC client with AFW identity.
+
+Usage: m2381-gnss [seconds] 
+Prints position reports, NMEA sentences and satellite info.
+"""
+import socket, struct, subprocess, sys, time, select
+
+AF_QIPCRTR = 42
+LOC_SID = 0x10
+
+def find_loc(wait=15.0):
+    end = time.time() + wait
+    while True:
+        out = subprocess.check_output(["qrtr-lookup"], stderr=subprocess.DEVNULL).decode()
+        for line in out.splitlines():
+            cols = line.split()
+            if len(cols) >= 5 and cols[0] == "16" and "Location" in line and int(cols[3]) == 0:
+                return int(cols[3]), int(cols[4])
+        if time.time() > end:
+            raise SystemExit("LOC service not found in QRTR")
+        time.sleep(0.5)
+
+def tlv(t, v):
+    return struct.pack('<BH', t, len(v)) + v
+
+class Loc:
+    def __init__(self):
+        self.node, self.port = find_loc()
+        self.s = socket.socket(AF_QIPCRTR, socket.SOCK_DGRAM)
+        self.s.bind((1, 0))
+        self.s.setblocking(False)
+        self.txn = 100
+
+    def send(self, msgid, tlvs=b''):
+        self.txn += 1
+        f = struct.pack('<BHHH', 0x00, self.txn, msgid, len(tlvs)) + tlvs
+        self.s.sendto(f, (self.node, self.port))
+        return self.txn
+
+    @staticmethod
+    def parse(d):
+        if len(d) < 7:
+            return None
+        typ = d[0]
+        txn, msgid, ln = struct.unpack_from('<HHH', d, 1)
+        return typ, txn, msgid, d[7:7+ln]
+
+    @staticmethod
+    def tlvs(tlvbuf):
+        out = []
+        i = 0
+        while i + 3 <= len(tlvbuf):
+            t = tlvbuf[i]
+            l = struct.unpack_from('<H', tlvbuf, i + 1)[0]
+            out.append((t, tlvbuf[i+3:i+3+l]))
+            i += 3 + l
+        return out
+
+    @staticmethod
+    def result(tl):
+        for t, v in tl:
+            if t == 0x02 and len(v) >= 2:
+                return struct.unpack_from('<H', v, 0)[0]
+        return None
+
+    def request(self, msgid, tlvs=b'', timeout=5.0):
+        txn = self.send(msgid, tlvs)
+        end = time.time() + timeout
+        while time.time() < end:
+            r, _, _ = select.select([self.s], [], [], 0.2)
+            if not r:
+                continue
+            d, _ = self.s.recvfrom(8192)
+            p = self.parse(d)
+            if not p:
+                continue
+            typ, rtxn, rmsgid, rtlv = p
+            if typ == 0x02 and rtxn == txn and rmsgid == msgid:
+                tl = self.tlvs(rtlv)
+                return self.result(tl), tl
+            if typ == 0x04:
+                self.pending.append(p)
+        return None, None
+
+    pending = []
+
+    def start(self):
+        # Register Events with AFW client identity
+        tl = tlv(0x01, struct.pack('<Q', 0x07))          # pos report | sat info | nmea
+        tl += tlv(0x10, b'MHAL')                        # client string ID
+        tl += tlv(0x11, struct.pack('<I', 1))           # client type = AFW
+        tl += tlv(0x12, b'\x01')
+        res, _ = self.request(0x0021, tl)
+        if res != 0:
+            raise SystemExit(f"Register Events failed: result={res}")
+        # Enable NMEA trace types (GGA, RMC, GSV, GSA, VTG)
+        res, _ = self.request(0x003E, tlv(0x01, struct.pack('<I', 0x1F)))
+        print(f"[gnss] set nmea types result={res}", flush=True)
+        # LOC Start session 1
+        res, _ = self.request(0x0022, tlv(0x01, b'\x01'))
+        if res != 0:
+            raise SystemExit(f"LOC start failed: result={res}")
+        print("[gnss] LOC start ok (AFW session 1)", flush=True)
+
+    def stop(self):
+        try:
+            res, _ = self.request(0x0023, tlv(0x01, b'\x01'))
+            print(f"[gnss] LOC stop result={res}", flush=True)
+        except Exception:
+            pass
+
+def decode_pos(tl):
+    d = dict(tl)
+    status = struct.unpack_from('<I', d[0x01], 0)[0] if 0x01 in d else None
+    lat = struct.unpack_from('<d', d[0x10], 0)[0] if 0x10 in d and len(d[0x10]) >= 8 else None
+    lon = struct.unpack_from('<d', d[0x11], 0)[0] if 0x11 in d and len(d[0x11]) >= 8 else None
+    ts = struct.unpack_from('<Q', d[0x12], 0)[0] if 0x12 in d and len(d[0x12]) >= 8 else None
+    acc = struct.unpack_from('<f', d[0x15], 0)[0] if 0x15 in d and len(d[0x15]) >= 4 else None
+    return status, lat, lon, ts, acc
+
+def main():
+    secs = float(sys.argv[1]) if len(sys.argv) > 1 else 15.0
+    loc = Loc()
+    print(f"[gnss] LOC service node={loc.node} port={loc.port}", flush=True)
+    loc.start()
+    end = time.time() + secs
+    last_pos = 0.0
+    last_sv = -1
+    npos = nnmea = nsv = 0
+    last_line = None
+    while time.time() < end:
+        r, _, _ = select.select([loc.s], [], [], 0.5)
+        if not r:
+            continue
+        d, _ = loc.s.recvfrom(8192)
+        p = loc.parse(d)
+        if not p:
+            continue
+        typ, txn, msgid, rtlv = p
+        if typ != 0x04:
+            continue
+        tl = loc.tlvs(rtlv)
+        if msgid == 0x0024:
+            npos += 1
+            status, lat, lon, ts, acc = decode_pos(tl)
+            if time.time() - last_pos > 1.0:
+                last_pos = time.time()
+                print(f"[fix] status={status} lat={lat:.6f} lon={lon:.6f} ts={ts} acc={acc}", flush=True)
+        elif msgid == 0x0025:
+            nsv += 1
+            d = dict(tl)
+            if 0x11 in d and len(d[0x11]) > 29:
+                cnt = d[0x11][0]
+                if cnt != last_sv:
+                    last_sv = cnt
+                    print(f"[sv] tracked={cnt}", flush=True)
+        else:
+            for t, v in tl:
+                if v.startswith(b'$G'):
+                    nnmea += 1
+                    txt = v.decode('latin1', 'replace')
+                    for line in txt.replace('\r', '\n').split('\n'):
+                        line = line.strip()
+                        if line.startswith('$'):
+                            print(line, flush=True)
+    loc.stop()
+    print(f"[gnss] done: pos_reports={npos} sv_info={nsv} nmea={nnmea}", flush=True)
+
+if __name__ == '__main__':
+    main()

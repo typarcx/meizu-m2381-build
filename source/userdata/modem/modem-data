@@ -1,0 +1,95 @@
+#!/bin/sh
+# modem-data: cellular data auto-connect (after ModemManager + modem-bringup.service)
+#
+# Exit semantics:
+#   0  connected, or no usable SIM present (sim-missing is expected, not a fault)
+#   1  real failure: ModemManager exposes no modem, unexpected modem state,
+#      bearer setup or interface/address retrieval failed
+LOG=/run/m2381-data-connect.log
+exec >"$LOG" 2>&1
+echo "$(date) start"
+
+MM="timeout 10 mmcli"
+
+# 1) wait for ModemManager to expose a modem (up to 60s)
+M=""
+i=0
+while [ $i -lt 30 ]; do
+  M=$($MM -L 2>/dev/null | grep -oE '/Modem/[0-9]+' | head -1 | sed 's|.*/||')
+  [ -n "$M" ] && break
+  sleep 2
+  i=$((i+1))
+done
+if [ -z "$M" ]; then
+  echo "no modem exposed by ModemManager after 60s"
+  exit 1
+fi
+echo "modem index=$M"
+
+strip_ansi() { sed -e 's/\x1b\[[0-9;]*[a-zA-Z]//g'; }
+get_state() { timeout 10 mmcli -m "$M" 2>/dev/null | strip_ansi | sed -n 's/^.*| *state: *\([a-z-]*\).*$/\1/p' | head -1; }
+get_fail_reason() { timeout 10 mmcli -m "$M" 2>/dev/null | strip_ansi | sed -n 's/^.*| *failed reason: *\([a-z-]*\).*$/\1/p' | head -1; }
+
+# 2) enable if needed
+STATE=$(get_state)
+case "$STATE" in
+  disabled|unknown|failed) $MM -m "$M" --enable >/dev/null 2>&1 ;;
+esac
+
+# 3) wait for registered/enabled/connected, or a terminal failed state
+i=0
+while [ $i -lt 45 ]; do
+  STATE=$(get_state)
+  case "$STATE" in
+    registered|connected|enabled|failed) break ;;
+  esac
+  sleep 1
+  i=$((i+1))
+done
+REASON=$(get_fail_reason)
+echo "state=$STATE reason=$REASON"
+
+# No usable SIM is an expected condition: ModemManager reports failed/sim-missing.
+# Nothing to connect, and it is not a service failure.
+if [ "$STATE" = "failed" ] && [ "$REASON" = "sim-missing" ]; then
+  echo "no usable SIM (sim-missing); skip connect"
+  exit 0
+fi
+
+# Any other non-ready state is a genuine problem in the cellular path.
+case "$STATE" in
+  registered|connected|enabled) ;;
+  *) echo "modem not ready (state=$STATE reason=$REASON); aborting"; exit 1 ;;
+esac
+
+# 4) simple-connect (retry)
+OUT=""
+i=0
+while [ $i -lt 5 ]; do
+  OUT=$(timeout 60 mmcli -m "$M" --simple-connect="apn=ctnet,ip-type=ipv4" 2>&1)
+  echo "$OUT" | grep -q 'successfully connected' && break
+  sleep 3
+  i=$((i+1))
+done
+echo "connect: $OUT"
+B=$(echo "$OUT" | grep -oE 'Bearer/[0-9]+' | head -1 | sed 's|.*/||')
+[ -n "$B" ] || { echo "no bearer"; exit 1; }
+
+# 5) get iface/address from bearer
+BD=$(timeout 10 mmcli -m "$M" -b "$B" 2>/dev/null | strip_ansi)
+IFACE=$(echo "$BD" | grep 'interface:' | head -1 | awk '{print $NF}')
+ADDR=$(echo "$BD" | grep 'address:' | head -1 | awk '{print $NF}')
+echo "iface=$IFACE addr=$ADDR"
+[ -n "$IFACE" ] && [ -n "$ADDR" ] || exit 1
+
+ip addr add "$ADDR/32" dev "$IFACE" 2>/dev/null || true
+ip link set "$IFACE" up
+ip route replace default dev "$IFACE" metric 50
+
+if command -v resolvectl >/dev/null 2>&1; then
+  resolvectl dns "$IFACE" 202.96.128.86 202.96.134.133 || true
+  resolvectl domain "$IFACE" '~.' || true
+  resolvectl default-route "$IFACE" yes || true
+fi
+echo "done"
+exit 0

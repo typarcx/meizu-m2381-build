@@ -1,0 +1,14 @@
+[Unit]
+Description=Cellular data auto-connect (ModemManager)
+After=ModemManager.service modem-bringup.service
+PartOf=modem.target
+Wants=ModemManager.service
+Requires=modem-bringup.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/modem-data
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

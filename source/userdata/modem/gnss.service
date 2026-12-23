@@ -1,0 +1,14 @@
+[Unit]
+Description=GNSS LOC session (AFW)
+After=modem-bringup.service
+PartOf=modem.target
+Requires=modem-bringup.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/m2381-gnss 31536000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

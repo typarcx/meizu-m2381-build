@@ -1,0 +1,14 @@
+[Unit]
+Description=FastRPC reverse tunnel (hexagonrpcd, sensors PD)
+After=local-fs.target systemd-udev-settle.service
+Wants=local-fs.target
+
+[Service]
+Type=simple
+Environment=LD_LIBRARY_PATH=/usr/local/lib
+ExecStart=/usr/local/bin/hexagonrpcd -f /dev/fastrpc-adsp -d adsp -s -R /usr/share/qcom/sm8550/meizu/m2381
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

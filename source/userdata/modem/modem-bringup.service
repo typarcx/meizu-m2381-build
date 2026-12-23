@@ -1,0 +1,13 @@
+[Unit]
+Description=Modem bring-up (remoteproc + QMI online + USIM provisioning + GNSS unlock)
+After=tqftpserv.service rmtfs.service
+PartOf=modem.target
+Requires=tqftpserv.service rmtfs.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/modem-bringup
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
