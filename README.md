@@ -6,7 +6,7 @@
 | 仓库 | 内容 |
 |---|---|
 | [`typarcx/m2381-linux`](https://github.com/typarcx/m2381-linux) | 内核源码树（约 96,128 个文件） |
-| 本仓库 `typarcx/meizu-m2381-build` | `build.sh` 与可版本化的配置素材（约 45 KB） |
+| `typarcx/meizu-m2381-build` | `build.sh` 与可版本化的配置素材（约 45 KB） |
 
 两个仓库之间不用 git submodule，而是由 `kernel.lock` 记录内核仓库地址与精确
 commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责检出。
@@ -47,7 +47,7 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 > `audiod` 覆盖），`en.network`+`eth.network` 合并为 `wired.network`；`cpufreq-governor.service`
 > 经实测保留（内核默认 governor 为 `performance`）；modem 侧改名
 > `modem-online.service` → `modem-bringup.service`，脚本去 `m2381-` 前缀，并新增
-> `modem.target`（4 个单元带 `PartOf=modem.target`）作一键重跑入口。本仓库 `build.sh` 仍只安装镜像自包含的
+> `modem.target`（4 个单元带 `PartOf=modem.target`）作一键重跑入口。`build.sh` 仍只安装镜像自包含的
 > `audio-setup.service`（镜像内无 `m2381-audiod`，作为无 audiod 时的混音器默认值兜底），当前
 > `dist/userdata.img` 仍安装旧名 `m2381-audio-setup.service`，下次重建生效。旧镜像
 > （`45b509e5b`、`12bae2bfd`、`165ac2f68` 等）仅保留作回滚参考。
@@ -83,7 +83,7 @@ source/
 sshd 与 systemd-networkd 使用 Arch rootfs 自带的启用项。最终生成的镜像与内核模块包统一放入 `dist/`
 （调试变体为 `dist-debug/`），体积较大，按 `.gitignore` 仅保留在本地，不进版本控制。
 
-以下为**本地输入/产物，不纳入本仓库版本控制**（见 `.gitignore`）：
+以下为**本地输入/产物，不纳入版本控制**（见 `.gitignore`）：
 
 | 路径 | 用途 |
 |---|---|
@@ -248,7 +248,7 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
   仅 DTS/DTB 变化时才需追加 `vendor_boot/vbmeta`（及依赖新符号的 `dtbo`）。
   注意 `dist/` 与 `SHA256SUMS.txt` 必须来自同一次构建：只更新 `kernel.lock`
   而不重建产物会留下"锁文件新、镜像旧"的不一致状态（见文首状态说明）。
-- **蜂窝数据（运行环境，非本仓库产物）**：真机端到端拨号依赖设备上的
+- **蜂窝数据（运行环境，非镜像产物）**：真机端到端拨号依赖设备上的
   ModemManager（qcom-soc 插件 + SIM identifier reprobe 补丁）、
   `/usr/local/bin/modem-bringup`、`/usr/local/bin/modem-data` 与
   `modem-bringup.service` / `modem-data.service` 自动连接；内核侧只需 `45b509e5b`
@@ -276,5 +276,5 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
 ## 许可与免责
 
 构建脚本与配置素材按各文件 SPDX 标头使用；内核源码遵循 GPL-2.0。
-专有固件不随本仓库分发，请自行从设备提取。
+专有固件不随仓库分发，请自行从设备提取。
 刷机会清除数据并可能使设备无法启动，操作前请自行备份并确认分区布局相符。

@@ -32,7 +32,7 @@
 cc -O2 -Wall -Wextra -o /usr/local/bin/powerkey-policy \
    source/userdata/powerkey/powerkey-policy.c
 
-# 拷贝脚本与单元（示例：从本仓库同步到设备）
+# 拷贝脚本与单元（示例：从构建仓同步到设备）
 install -m 0755 source/userdata/camera/m2381-cam /usr/local/bin/
 for f in m2381-gnss modem-bringup modem-data sim-watch; do
     install -m 0755 "source/userdata/modem/$f" "/usr/local/bin/$f"
