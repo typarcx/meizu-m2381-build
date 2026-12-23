@@ -247,6 +247,12 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
   （ModemManager D-Bus 事件驱动）和 `sim-recover.timer`（60 s 兜底，不唤醒 suspend）
   完成，细节见 `m2381-linux/README.md`。这些用户态组件当前未版本化在本仓库，
   刷机后需单独确认仍已部署。
+  2026-12-23 0.2 s 高精度计时实测：双卡物理插卡→拨号联网 ~45.9 s（QMI 检出 SIM 后 +25.93 s），
+  其中 ~20 s 为 modem/固件侧 SIM 检测延迟、1.58 s 为 D-Bus 主路径触发、15.5 s bring-up、8.8 s 拨号；
+  `ping 223.5.5.5` 0% 丢包验证 IP 层，`generate_204` HTTP 204 验证 DNS+TCP+HTTP 全链无劫持。
+  冷启动无卡约 8–10 s 跳过且 `--failed` 0，不拖慢启动；`sim-recover.timer` 评估后维持
+  60 s / `AccuracySec=10s` / `WakeSystem=false`（82 次兜底触发中全部真实恢复均由 D-Bus 完成，
+  缩到 10 s 对典型场景零收益且徒增清醒时轮询开销），详见内核仓 README。
 - **AVB**：`boot` 链分区 + `vbmeta` 聚合其余描述符，
   末尾 `avbtool verify_image --follow_chain_partitions` 全链验证。
 
