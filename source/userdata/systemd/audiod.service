@@ -6,7 +6,7 @@ Wants=sound.target
 [Service]
 Type=simple
 ExecStartPre=/usr/local/bin/setup_audio.sh
-ExecStart=/usr/local/bin/m2381-audiod
+ExecStart=/usr/local/bin/audiod
 Restart=on-failure
 RestartSec=1
 

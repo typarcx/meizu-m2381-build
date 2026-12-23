@@ -48,7 +48,7 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 > 经实测保留（内核默认 governor 为 `performance`）；modem 侧改名
 > `modem-online.service` → `modem-bringup.service`，脚本去 `m2381-` 前缀，并新增
 > `modem.target`（4 个单元带 `PartOf=modem.target`）作一键重跑入口。`build.sh` 仍只安装镜像自包含的
-> `audio-setup.service`（镜像内无 `m2381-audiod`，作为无 audiod 时的混音器默认值兜底），当前
+> `audio-setup.service`（镜像内无 `audiod`，作为无 audiod 时的混音器默认值兜底），当前
 > `dist/userdata.img` 仍安装旧名 `m2381-audio-setup.service`，下次重建生效。旧镜像
 > （`45b509e5b`、`12bae2bfd`、`165ac2f68` 等）仅保留作回滚参考。
 

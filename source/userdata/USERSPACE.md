@@ -19,7 +19,7 @@
 | `modem/10-modem-bringup.conf` | `/etc/systemd/system/ModemManager.service.d/` | `After=modem-bringup.service` |
 | `powerkey/powerkey-policy.c` | 编译为 `/usr/local/bin/powerkey-policy` | 电源键策略 + s2idle 前后临时禁用/恢复 `cpuidle/state1+`（用户态程序源码，非内核驱动） |
 | `powerkey/powerkey-policy.service` | `/etc/systemd/system/powerkey-policy.service` | 开机拉起电源键策略守护进程 |
-| `systemd/{audiod,inputd,cpufreq-governor,hexagonrpcd,slot-mark,tqftpserv}.service` | `/etc/systemd/system/` | 音频/输入/调频/SPSC/槽位标记/TFTP 服务 |
+| `systemd/{audiod,inputd,cpufreq-governor,hexagonrpcd,slot-mark,tqftpserv}.service` | `/etc/systemd/system/` | 音频/输入/调频/SPSC/槽位标记/TFTP 服务（`audiod`/`inputd` 对应 `/usr/local/bin/audiod`、`/usr/local/bin/inputd`） |
 | `systemd/wired.network` | `/etc/systemd/network/wired.network` | `en*`/`eth*` DHCP，取代旧 `en.network` + `eth.network` |
 | `systemd/10-watchdog.conf` | `/etc/systemd/system.conf.d/10-watchdog.conf` | `RuntimeWatchdogSec=30s` + `RebootWatchdogSec=2min`，配合 `CONFIG_SOFT_WATCHDOG=y` |
 

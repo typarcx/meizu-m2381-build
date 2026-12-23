@@ -4,7 +4,7 @@ After=audiod.service dbus.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/m2381-inputd
+ExecStart=/usr/local/bin/inputd
 Restart=on-failure
 RestartSec=1
 
