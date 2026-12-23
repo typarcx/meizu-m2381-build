@@ -22,7 +22,7 @@
 | `systemd/{audiod,inputd,cpufreq-governor,hexagonrpcd,slot-mark,tqftpserv}.service` | `/etc/systemd/system/` | 音频/输入/调频/SPSC/槽位标记/TFTP 服务（`audiod`/`inputd` 对应 `/usr/local/bin/audiod`、`/usr/local/bin/inputd`） |
 | `systemd/wired.network` | `/etc/systemd/network/wired.network` | `en*`/`eth*` DHCP，取代旧 `en.network` + `eth.network` |
 | `systemd/10-watchdog.conf` | `/etc/systemd/system.conf.d/10-watchdog.conf` | `RuntimeWatchdogSec=30s` + `RebootWatchdogSec=2min`，配合 `CONFIG_SOFT_WATCHDOG=y` |
-| `ssh/10-pubkey-only.conf` | `/etc/ssh/sshd_config.d/10-pubkey-only.conf` | `PasswordAuthentication no`，仅允许公钥认证；保留默认 `0.0.0.0:22` / `[::]:22` 监听，USB 与 Wi-Fi 均可 SSH |
+| `ssh/10-password-auth.conf` | `/etc/ssh/sshd_config.d/10-password-auth.conf` | `PasswordAuthentication no`，仅允许公钥认证；保留默认 `0.0.0.0:22` / `[::]:22` 监听，USB 与 Wi-Fi 均可 SSH |
 
 既有 `audio/setup_audio.sh`、`rmtfs/rmtfs.service` 已由 `build.sh` 安装，本目录不重复收录。
 
@@ -50,8 +50,8 @@ install -D -m 0644 source/userdata/systemd/10-watchdog.conf \
                    /etc/systemd/system.conf.d/10-watchdog.conf
 install -D -m 0644 source/userdata/systemd/wired.network \
                    /etc/systemd/network/wired.network
-install -D -m 0644 source/userdata/ssh/10-pubkey-only.conf \
-                   /etc/ssh/sshd_config.d/10-pubkey-only.conf
+install -D -m 0644 source/userdata/ssh/10-password-auth.conf \
+                   /etc/ssh/sshd_config.d/10-password-auth.conf
 systemctl daemon-reload
 sshd -t && systemctl reload sshd
 ```
