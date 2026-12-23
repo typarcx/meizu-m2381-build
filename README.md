@@ -38,11 +38,13 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 > A/B 槽已由 `qbootctl` + `slot-mark.service`（开机 `qbootctl -m a`）标记成功，不再因
 > 反复复位重试耗尽落入 fastboot（`fastboot-reason:avb`）。这些改进在设备运行环境生效，
 > 未打包进 `userdata.img`（重新构建镜像不会自带）。设备侧自定义 systemd 单元已统一为去前缀的标准命名
-> （`audiod` / `cpufreq-governor` / `modem-online` / `modem-data` / `gnss` / `hexagonrpcd` /
+> （`audiod` / `cpufreq-governor` / `modem-bringup` / `modem-data` / `gnss` / `hexagonrpcd` /
 > `inputd` / `powerkey-policy` / `slot-mark`），drop-in 统一为 `NN-*.conf`。设备侧后续整合：
 > `audio-setup.service` 并入 `audiod.service` 的 `ExecStartPre`，`volkeyd.service` 删除（由 `inputd` +
 > `audiod` 覆盖），`en.network`+`eth.network` 合并为 `wired.network`；`cpufreq-governor.service`
-> 经实测保留（内核默认 governor 为 `performance`）。本仓库 `build.sh` 仍只安装镜像自包含的
+> 经实测保留（内核默认 governor 为 `performance`）；modem 侧改名
+> `modem-online.service` → `modem-bringup.service`，脚本去 `m2381-` 前缀，并新增
+> `modem.target`（4 个单元带 `PartOf=modem.target`）作一键重跑入口。本仓库 `build.sh` 仍只安装镜像自包含的
 > `audio-setup.service`（镜像内无 `m2381-audiod`，作为无 audiod 时的混音器默认值兜底），当前
 > `dist/userdata.img` 仍安装旧名 `m2381-audio-setup.service`，下次重建生效。旧镜像
 > （`45b509e5b`、`12bae2bfd`、`165ac2f68` 等）仅保留作回滚参考。
@@ -239,8 +241,8 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
   而不重建产物会留下"锁文件新、镜像旧"的不一致状态（见文首状态说明）。
 - **蜂窝数据（运行环境，非本仓库产物）**：真机端到端拨号依赖设备上的
   ModemManager（qcom-soc 插件 + SIM identifier reprobe 补丁）、
-  `/usr/local/bin/m2381-modem-online`、`/usr/local/bin/m2381-data-connect.sh` 与
-  `modem-online.service` / `modem-data.service` 自动连接；内核侧只需 `45b509e5b`
+  `/usr/local/bin/modem-bringup`、`/usr/local/bin/modem-data` 与
+  `modem-bringup.service` / `modem-data.service` 自动连接；内核侧只需 `45b509e5b`
   起的 IPA IMEM 映射修复。无 SIM 容错与热插卡自愈由设备侧 `sim-watch.service`
   （ModemManager D-Bus 事件驱动）和 `sim-recover.timer`（60 s 兜底，不唤醒 suspend）
   完成，细节见 `m2381-linux/README.md`。这些用户态组件当前未版本化在本仓库，
