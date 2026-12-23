@@ -19,18 +19,19 @@ commit；`build.sh` 启动时校验本地源码树的 HEAD，`setup.sh` 负责�
 | 内核 | Linux 7.3 主线，`ARCH=arm64 LLVM=1` |
 | 用户空间 | Arch Linux ARM64 rootfs |
 | 主入口 | `build.sh` |
-| 当前 `kernel.lock` | `492a246e9c4817a2242c81a013bed75d005429f5`（内核 `492a246e9`：defconfig 移除 `PM_DEBUG`/`PM_TEST_SUSPEND`/`DPM_WATCHDOG`，恢复标准配置） |
-| 当前 `dist/` 镜像版本 | `7.3.0-g492a246e9c48`（s2idle 短睡+长睡唤醒 + 电源键策略 + Goodix 灭屏手势；已刷入真机验证） |
+| 当前 `kernel.lock` | `2e763fc465e7204b91e775879b1e043eef43fde7`（内核 `2e763fc46`：defconfig 启用 `CONFIG_SOFT_WATCHDOG=y`） |
+| 当前 `dist/` 镜像版本 | `7.3.0-g2e763fc465e7`（s2idle 短睡+长睡唤醒 + 电源键策略 + Goodix 灭屏手势 + 软件看门狗；已刷入真机验证） |
 | 蓝牙固件 | wcn7850 `qca/hmtbtfw20.tlv` + `hmtnv20.bin` 由 rootfs 的 `linux-firmware-atheros` 包提供（不在 `source/` 专有固件内）；2026-12-22 真机配对/连接/profile 协商验证通过 |
 | 传感器栈 | 传感器组经高通 SSC 从 DSP 侧读取，依赖 rootfs 的 `libssc`（0.4.4，`/usr/local/lib`）+ `hexagonrpcd.service`（sensors PD FastRPC 隧道），不由内核 IIO 暴露；2026-12-22 六类传感器真机验证全部通过 |
 | 整机硬件状态 | 2026-12-22 真机逐项实检 37 项：已验证 29、就绪 3、受限 5（受限均为外部条件/厂商 HAL/用户态组件，非内核缺陷）；完整逐项矩阵见内核仓库 `m2381-linux/README.md` 的「整机硬件状态矩阵」 |
 
-> **状态说明**：`kernel.lock` 指向 `492a246e9c4817a2242c81a013bed75d005429f5`（内核提交
-> `492a246e9`：defconfig 移除 `PM_DEBUG` / `PM_TEST_SUSPEND` / `DPM_WATCHDOG`，恢复标准配置；
-> 此前 `165ac2f68` 引入的 `s2idle` + 电源键策略保留）；`dist/` 镜像已按该提交重建并通过
-> `verify.sh`，已刷入设备 `boot/init_boot/vendor_boot/dtbo/vbmeta`，模块包
-> `linux-m2381-7.3.0.g492a246e9c48-1-aarch64` 已 `pacman -U` 同步。设备当前运行
-> `7.3.0-g492a246e9c48`：`/sys/power/pm_test`、`pm_debug_messages` 节点已消失，`CONFIG_PM_DEBUG is not set`；
+> **状态说明**：`kernel.lock` 指向 `2e763fc465e7204b91e775879b1e043eef43fde7`（内核提交
+> `2e763fc46`：defconfig 启用 `CONFIG_SOFT_WATCHDOG=y`；此前 `492a246e9` 移除
+> `PM_DEBUG` / `PM_TEST_SUSPEND` / `DPM_WATCHDOG`，`165ac2f68` 引入 `s2idle` + 电源键策略均保留）；
+> `dist/` 镜像已按该提交重建并通过 `verify.sh`，已刷入设备 slot a 的
+> `boot/init_boot/vendor_boot/dtbo/vbmeta`（b 槽未动），模块包
+> `linux-m2381-7.3.0.g2e763fc465e7-1-aarch64` 已 `pacman -U` 同步。设备当前运行
+> `7.3.0-g2e763fc465e7`：`/dev/watchdog0` 由 systemd 以 30 s 超时周期喂狗；`/sys/power/pm_test`、`pm_debug_messages` 节点已消失，`CONFIG_PM_DEBUG is not set`；
 > 短时（6–7 s）s2idle 唤醒与普通重启正常。**长睡/RTC 闹钟复位已修复**（设备侧，无内核改动）：
 > 根因是 s2idle 下 `cpuidle/state1`（PSCI power-collapse）丢弃 SPMI/PMIC 唤醒路由；
 > `m2381-powerkey-policy` 进入 s2idle 前临时禁用全部 CPU `cpuidle/state1+`、resume 后恢复，
@@ -247,6 +248,13 @@ bootconfig、DTBO 板型匹配与 AVB 链，任一不符即中止。
   （ModemManager D-Bus 事件驱动）和 `sim-recover.timer`（60 s 兜底，不唤醒 suspend）
   完成，细节见 `m2381-linux/README.md`。这些用户态组件当前未版本化在本仓库，
   刷机后需单独确认仍已部署。
+  2026-12-23 三项原红色边界已闭环：① 看门狗——APSS 硬件看门狗未由 bootloader/DT 暴露，
+  `2e763fc46` 启用 `CONFIG_SOFT_WATCHDOG=y` + 设备 `RuntimeWatchdogSec=30s`，`/dev/watchdog0`
+  实测被 PID1 周期喂狗、RTC 20 s 挂起不误复位；② GNSS——高通 GNSS 位于 modem 侧经 QMI LOC over QRTR
+  提供（无需 `/dev/gnss*`），`gnss.service` 实测 `standalone`、追踪 21–55 颗星、真实定位
+  `22.8516/114.1615`；③ 相机完整成像链——设备侧 `/usr/local/bin/m2381-cam` 用 `media-ctl` 自动发现
+  `s5kgn5sp -> csiphy -> csid -> vfe -> videoN`，采 4080×3060 `pGAA` 10-bit Bayer 后以纯开源
+  numpy/PIL 软件 ISP（去马赛克+AWB+gamma）产出真实 JPEG，无厂商 HAL。
   2026-12-23 0.2 s 高精度计时实测：双卡物理插卡→拨号联网 ~45.9 s（QMI 检出 SIM 后 +25.93 s），
   其中 ~20 s 为 modem/固件侧 SIM 检测延迟、1.58 s 为 D-Bus 主路径触发、15.5 s bring-up、8.8 s 拨号；
   `ping 223.5.5.5` 0% 丢包验证 IP 层，`generate_204` HTTP 204 验证 DNS+TCP+HTTP 全链无劫持。
