@@ -4,7 +4,7 @@ After=systemd-logind.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/m2381-powerkey-policy
+ExecStart=/usr/local/bin/powerkey-policy
 Restart=always
 RestartSec=1
 

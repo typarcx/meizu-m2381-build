@@ -17,7 +17,7 @@
 | `modem/{modem-bringup,modem-data,gnss,sim-watch}.service` | `/etc/systemd/system/` | 蜂窝与定位单元 |
 | `modem/{sim-recover.service,sim-recover.timer}` | `/etc/systemd/system/` | 60 s 兜底检查，`WakeSystem=false`，不唤醒 suspend |
 | `modem/10-modem-bringup.conf` | `/etc/systemd/system/ModemManager.service.d/` | `After=modem-bringup.service` |
-| `powerkey/m2381-powerkey-policy.c` | 编译为 `/usr/local/bin/m2381-powerkey-policy` | 电源键策略 + s2idle 前后临时禁用/恢复 `cpuidle/state1+`（用户态程序源码，非内核驱动） |
+| `powerkey/powerkey-policy.c` | 编译为 `/usr/local/bin/powerkey-policy` | 电源键策略 + s2idle 前后临时禁用/恢复 `cpuidle/state1+`（用户态程序源码，非内核驱动） |
 | `powerkey/powerkey-policy.service` | `/etc/systemd/system/powerkey-policy.service` | 开机拉起电源键策略守护进程 |
 | `systemd/{audiod,inputd,cpufreq-governor,hexagonrpcd,slot-mark,tqftpserv}.service` | `/etc/systemd/system/` | 音频/输入/调频/SPSC/槽位标记/TFTP 服务 |
 | `systemd/wired.network` | `/etc/systemd/network/wired.network` | `en*`/`eth*` DHCP，取代旧 `en.network` + `eth.network` |
@@ -29,8 +29,8 @@
 
 ```sh
 # 编译电源键策略（需要 cc/gcc）
-cc -O2 -Wall -Wextra -o /usr/local/bin/m2381-powerkey-policy \
-   source/userdata/powerkey/m2381-powerkey-policy.c
+cc -O2 -Wall -Wextra -o /usr/local/bin/powerkey-policy \
+   source/userdata/powerkey/powerkey-policy.c
 
 # 拷贝脚本与单元（示例：从本仓库同步到设备）
 install -m 0755 source/userdata/camera/m2381-cam /usr/local/bin/
