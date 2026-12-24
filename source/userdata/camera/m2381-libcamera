@@ -1,13 +1,34 @@
 #!/usr/bin/env python3
-"""m2381-libcamera: libcamera + soft IPA capture for Meizu 20 (m2381).
+"""m2381-libcamera: libcamera capture tool for Meizu 20 (m2381).
 
-Uses upstream simple pipeline (qcom-camss) with SoftwareIsp + ipa_soft_simple.
-Software ISP outputs ABGR8888 frames directly (no vendor HAL / no Android).
+Two capture paths, both through the upstream libcamera 'simple' pipeline
+(qcom-camss):
+
+  isp  (default for <= 1920x1440)
+      SoftwareIsp + ipa_soft_simple -> ABGR8888 frames (soft AGC/AWB in
+      libcamera, no CPU work).  The soft-ISP GPU debayer fails above
+      1920x1440, so larger sizes use the raw path.
+
+  raw  (default for > 1920x1440, e.g. 4080x3060 full sensor mode)
+      StreamRole.Raw -> the VFE's packed RAW10 buffer.  On this platform the
+      packed buffer carries the pixel value in the low byte of each of the
+      first four bytes of every 5-byte group, while the 5th (MSB) byte is not
+      populated (uniform garbage).  The raw path therefore extracts the 8-bit
+      Bayer plane, runs a CPU AE loop over the sensor's V4L2 exposure control
+      and bilinear-debayers it with numpy.
+
+Outputs a JPEG and prints per-frame statistics; --json writes them to a file,
+--raw dumps the raw plane (ABGR8888 for isp, Bayer8 for raw) and --all
+captures every camera.
 """
-import argparse, json, mmap, os, select, struct, sys, time
+import argparse, glob, json, mmap, os, select, subprocess, sys, time
 import libcamera
 import numpy as np
 from PIL import Image
+
+BLACK_8 = 16       # 8-bit black level of the packed raw plane (64 >> 2)
+AE_TARGET = 80.0   # AE target mean of active 8-bit Bayer pixels (raw path)
+
 
 def prop(model):
     for k, v in model.properties.items():
@@ -15,11 +36,274 @@ def prop(model):
             return v
     return None
 
+
 def find_camera(cm, name):
     for c in cm.cameras:
         if name == 'auto' or prop(c) == name:
             return c
     raise RuntimeError(f'camera {name} not found: {[prop(c) for c in cm.cameras]}')
+
+
+def find_subdev(sensor):
+    for p in glob.glob('/sys/class/video4linux/v4l-subdev*/name'):
+        try:
+            nm = open(p).read().strip()
+        except OSError:
+            continue
+        if nm.split()[0] == sensor:
+            return '/dev/' + os.path.basename(os.path.dirname(p))
+    return None
+
+
+def extract_bayer8(buf, width, height, stride):
+    """Extract the 8-bit Bayer plane from the packed RAW10 capture buffer."""
+    if width % 4:
+        raise RuntimeError(f'width {width} not divisible by 4 for RAW10 packing')
+    row_bytes = width * 10 // 8
+    data = np.frombuffer(buf, dtype=np.uint8, count=stride * height).reshape(height, stride)
+    g = data[:, :row_bytes].reshape(height, width // 4, 5)
+    return g[:, :, :4].reshape(height, width).copy()
+
+
+def debayer8(raw, pattern):
+    """Bilinear debayer of an 8-bit Bayer plane -> float32 R, G, B planes."""
+    H, W = raw.shape
+    M = raw.astype(np.float32)
+    pad = np.pad(M, 2, mode='edge')
+    c = pad[2:-2, 2:-2]
+    up = pad[1:-3, 2:-2]; down = pad[3:-1, 2:-2]
+    left = pad[2:-2, 1:-3]; right = pad[2:-2, 3:-1]
+    ul = pad[1:-3, 1:-3]; ur = pad[1:-3, 3:-1]
+    dl = pad[3:-1, 1:-3]; dr = pad[3:-1, 3:-1]
+    del pad
+    rows = np.arange(H)[:, None]
+    cols = np.arange(W)[None, :]
+    ri, rj = pattern.index('R') // 2, pattern.index('R') % 2
+    bi, bj = pattern.index('B') // 2, pattern.index('B') % 2
+    maskR = (rows % 2 == ri) & (cols % 2 == rj)
+    maskB = (rows % 2 == bi) & (cols % 2 == bj)
+    four = (up + down + left + right) * 0.25
+    diag = (ul + ur + dl + dr) * 0.25
+    gh = (left + right) * 0.5
+    gv = (up + down) * 0.5
+    del up, down, left, right, ul, ur, dl, dr
+    G = np.where(maskR | maskB, four, c)
+    R_at_G = np.where(rows % 2 == ri, gh, gv)
+    B_at_G = np.where(rows % 2 == bi, gh, gv)
+    R = np.where(maskR, c, np.where(maskB, diag, R_at_G))
+    B = np.where(maskB, c, np.where(maskR, diag, B_at_G))
+    del four, diag, gh, gv, R_at_G, B_at_G
+    R = np.clip(R - BLACK_8, 0, None)
+    G = np.clip(G - BLACK_8, 0, None)
+    B = np.clip(B - BLACK_8, 0, None)
+    mr, mg, mb = float(R.mean()), float(G.mean()), float(B.mean())
+    R *= mg / max(mr, 1e-6)
+    B *= mg / max(mb, 1e-6)
+    return R, G, B
+
+
+def to_jpeg(R, G, B, out_path):
+    scale = 255.0 / (255.0 - BLACK_8)
+    rgb = np.stack([R, G, B], axis=2) * scale
+    rgb = np.clip(rgb, 0, 255) / 255.0
+    rgb = np.power(rgb, 1 / 2.2)
+    out = (rgb * 255.0 + 0.5).astype(np.uint8)
+    Image.fromarray(out, 'RGB').save(out_path, quality=92)
+    return out
+
+
+def capture_isp(cm, cam, args):
+    cfg = cam.generate_configuration([libcamera.StreamRole.StillCapture])
+    stream_cfg = cfg.at(0)
+    stream_cfg.size = libcamera.Size(args.width, args.height)
+    stream_cfg.buffer_count = args.buffers
+    status = cfg.validate()
+    print('config:', stream_cfg.pixel_format, stream_cfg.size,
+          'stride:', stream_cfg.stride, 'bufs:', stream_cfg.buffer_count,
+          'validate:', status)
+    if status not in (libcamera.CameraConfiguration.Status.Valid,
+                      libcamera.CameraConfiguration.Status.Adjusted):
+        raise RuntimeError(f'invalid configuration: {status}')
+    cam.configure(cfg)
+    stream_cfg = cfg.at(0)
+    stream = stream_cfg.stream
+    alloc = libcamera.FrameBufferAllocator(cam)
+    nbufs = alloc.allocate(stream)
+    bufs = alloc.buffers(stream)
+    print('buffers:', nbufs, len(bufs))
+    reqs = []
+    for b in bufs:
+        req = cam.create_request()
+        if args.exposure is not None and not reqs:
+            req.set_control(libcamera.controls.ExposureTime, args.exposure)
+        if args.gain is not None and not reqs:
+            req.set_control(libcamera.controls.AnalogueGain, args.gain)
+        req.add_buffer(stream, b)
+        reqs.append(req)
+    cam.start()
+    print('started; queueing', len(bufs), 'requests')
+    for r in reqs:
+        cam.queue_request(r)
+    got = []
+    deadline = time.time() + args.timeout
+    try:
+        while len(got) < args.frames and time.time() < deadline:
+            select.select([cm.event_fd], [], [], 0.5)
+            for r in cm.get_ready_requests():
+                got.append(r)
+                if len(got) < args.frames:
+                    try:
+                        r.reuse()
+                        cam.queue_request(r)
+                    except Exception:
+                        pass
+    finally:
+        cam.stop()
+    if not got:
+        raise RuntimeError('no completed frames')
+    # last completed frame (AWB/AGC need ~15-20 frames to converge)
+    req = got[-1]
+    fb = req.buffers[stream]
+    plane = fb.planes[0]
+    mm = mmap.mmap(plane.fd, plane.length, access=mmap.ACCESS_READ, offset=plane.offset)
+    try:
+        buf = np.array(np.frombuffer(mm, dtype=np.uint8), copy=True)
+    finally:
+        mm.close()
+    w, h = stream_cfg.size.width, stream_cfg.size.height
+    stride = stream_cfg.stride
+    arr = buf[:stride * h].reshape(h, stride)[:, :w * 4].reshape(h, w, 4)
+    if args.raw:
+        arr.tofile(args.raw)
+    rgb = arr[:, :, [2, 1, 0]]
+    Image.fromarray(rgb, 'RGB').save(args.output, quality=92)
+    cy0, cy1, cx0, cx1 = h // 4, 3 * h // 4, w // 4, 3 * w // 4
+    center = rgb[cy0:cy1, cx0:cx1].mean(axis=(0, 1))
+    stats = {
+        'camera': args.sensor, 'mode': 'isp', 'frames': len(got),
+        'size': [w, h], 'format': str(stream_cfg.pixel_format),
+        'center_rgb': [round(float(x), 2) for x in center],
+        'mean': round(float(rgb.mean()), 2), 'std': round(float(rgb.std()), 2),
+        'output': args.output,
+    }
+    print('frames:', stats['frames'], 'size:', (w, h), 'fmt:', stats['format'],
+          'center_rgb:', stats['center_rgb'],
+          'mean:', stats['mean'], 'std:', stats['std'],
+          'output:', args.output)
+    return stats
+
+
+def capture_raw(cm, cam, args):
+    cfg = cam.generate_configuration([libcamera.StreamRole.Raw])
+    sc = cfg.at(0)
+    sc.size = libcamera.Size(args.width, args.height)
+    sc.buffer_count = 3
+    status = cfg.validate()
+    sc = cfg.at(0)
+    fmt = str(sc.pixel_format)
+    print('config:', fmt, sc.size, 'stride:', sc.stride, 'bufs:', sc.buffer_count,
+          'validate:', status)
+    if status not in (libcamera.CameraConfiguration.Status.Valid,
+                      libcamera.CameraConfiguration.Status.Adjusted):
+        raise RuntimeError(f'invalid raw configuration: {status}')
+    if 'CSI2P' not in fmt or not fmt.startswith('S'):
+        raise RuntimeError(f'unsupported raw format {fmt}')
+    pattern = fmt[1:5]  # e.g. SGBRG10_CSI2P -> GBRG
+    cam.configure(cfg)
+    sc = cfg.at(0)
+    stream = sc.stream
+    w, h, stride = sc.size.width, sc.size.height, sc.stride
+    alloc = libcamera.FrameBufferAllocator(cam)
+    alloc.allocate(stream)
+    bufs = alloc.buffers(stream)
+
+    sd = find_subdev(args.sensor)
+    if sd is None:
+        raise RuntimeError(f'no V4L2 subdev found for {args.sensor}')
+
+    def set_ctrl(expo, gain):
+        # Only called while the camera is stopped: the driver caches the
+        # value and re-applies it through __v4l2_ctrl_handler_setup() on
+        # stream start.  Writing ctrls mid-stream would land in the middle
+        # of a frame and corrupt sensor readout (zeroed line chunks).
+        subprocess.run(['v4l2-ctl', '-d', sd, '-c', f'exposure={expo}',
+                        '-c', f'analogue_gain={gain}'], check=True,
+                       capture_output=True)
+
+    def read_frame(req):
+        fb = req.buffers[stream]
+        plane = fb.planes[0]
+        mm = mmap.mmap(plane.fd, plane.length, access=mmap.ACCESS_READ,
+                       offset=plane.offset)
+        try:
+            return bytes(mm[:plane.length])
+        finally:
+            mm.close()
+
+    expo = args.exposure if args.exposure is not None else 3000
+    gain = int(args.gain) if args.gain is not None else 1024
+    got = 0
+    bayer = None
+    deadline = time.time() + args.timeout
+    for it in range(5):
+        set_ctrl(expo, gain)
+        cam.start()
+        reqs = []
+        try:
+            for b in bufs:
+                req = cam.create_request()
+                req.add_buffer(stream, b)
+                reqs.append(req)
+            for r in reqs:
+                cam.queue_request(r)
+            raw_bytes = None
+            need = 2  # second frame is fully exposed with the new setting
+            round_deadline = min(deadline, time.time() + 4.0)
+            while got < need * (it + 1) and time.time() < round_deadline:
+                ready, _, _ = select.select([cm.event_fd], [], [], 0.5)
+                if not ready:
+                    continue
+                for r in cm.get_ready_requests():
+                    if r.status == libcamera.Request.Status.Complete:
+                        raw_bytes = read_frame(r)
+                        got += 1
+        finally:
+            cam.stop()
+            reqs = []
+            time.sleep(0.1)
+            for r in cm.get_ready_requests():
+                pass  # discard cancelled/leftover requests
+        if raw_bytes is None:
+            raise RuntimeError(f'no complete frame in AE round {it}')
+        bayer = extract_bayer8(raw_bytes, w, h, stride)
+        m = float(bayer.mean())
+        print(f'ae round {it}: expo={expo} gain={gain} bayermean={m:.1f}')
+        if abs(m - AE_TARGET) / AE_TARGET <= 0.15 or it >= 4:
+            break
+        ratio = (AE_TARGET - BLACK_8) / max(m - BLACK_8, 1.0)
+        new_expo = int(min(5832, max(8, round(expo * ratio))))
+        if new_expo == expo:
+            break
+        expo = new_expo
+
+    if args.raw:
+        bayer.tofile(args.raw)
+    R, G, B = debayer8(bayer, pattern)
+    out = to_jpeg(R, G, B, args.output)
+    cy0, cy1, cx0, cx1 = h // 4, 3 * h // 4, w // 4, 3 * w // 4
+    center = out[cy0:cy1, cx0:cx1].reshape(-1, 3).mean(axis=0)
+    stats = {
+        'camera': args.sensor, 'mode': 'raw', 'frames': got, 'size': [w, h],
+        'format': fmt, 'pattern': pattern, 'exposure': expo, 'gain': gain,
+        'center_rgb': [round(float(x), 2) for x in center],
+        'mean': round(float(out.mean()), 2), 'std': round(float(out.std()), 2),
+        'output': args.output,
+    }
+    print('frames:', got, 'size:', (w, h), 'fmt:', fmt, 'pattern:', pattern,
+          'expo:', expo, 'gain:', gain, 'center_rgb:', stats['center_rgb'],
+          'mean:', stats['mean'], 'std:', stats['std'], 'output:', args.output)
+    return stats
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -27,27 +311,23 @@ def main():
     ap.add_argument('--sensor', default='s5kgn5sp')
     ap.add_argument('--width', type=int, default=2040)
     ap.add_argument('--height', type=int, default=1530)
-    ap.add_argument('--exposure', type=int, default=None)
-    ap.add_argument('--gain', type=float, default=None)
+    ap.add_argument('--exposure', type=int, default=None,
+                    help='isp: request control; raw: initial V4L2 exposure')
+    ap.add_argument('--gain', type=float, default=None,
+                    help='isp: request control; raw: V4L2 gain code (1024 = 1x)')
     ap.add_argument('--buffers', type=int, default=4,
-                    help=' number of V4L2 buffers to allocate')
+                    help='number of V4L2 buffers to allocate (isp path)')
     ap.add_argument('--frames', type=int, default=20,
-                    help=' frames to capture; last converged frame is saved')
+                    help='frames to capture; last converged frame is saved')
     ap.add_argument('--timeout', type=float, default=30.0)
-    ap.add_argument('--json', default=None, help=' write capture statistics JSON')
-    ap.add_argument('--raw', default=None, help=' save raw ABGR8888 buffer')
+    ap.add_argument('--json', default=None, help='write capture statistics JSON')
+    ap.add_argument('--raw', default=None,
+                    help='save raw plane (ABGR8888 for isp, Bayer8 for raw)')
+    ap.add_argument('--mode', choices=['auto', 'isp', 'raw'], default='auto',
+                    help='auto: isp up to 1920x1440, raw (CPU debayer) above')
     ap.add_argument('--all', action='store_true',
-                    help=' capture one JPEG per camera (output used as directory)')
+                    help='capture one JPEG per camera (output used as directory)')
     args = ap.parse_args()
-
-    # Adreno a6xx EGL software debayer in libcamera 0.7.2 fails above
-    # 1920x1440 (GPU shader/dma-heap limit), and 4 buffers fail above ~1280x960.
-    if args.width > 1920 or args.height > 1440:
-        print('clamping resolution to 1920x1440 (soft-ISP EGL limit)')
-        args.width, args.height = 1920, 1440
-    if args.width * args.height * 4 * args.buffers > 30 * 1024 * 1024:
-        args.buffers = 2
-        print('reducing buffer_count to 2 (dma-heap limit)')
 
     cm = libcamera.CameraManager.singleton()
     if args.all:
@@ -59,105 +339,41 @@ def main():
             argv = [sys.argv[0], out, '--sensor', name,
                     '--width', str(args.width), '--height', str(args.height),
                     '--frames', str(args.frames), '--timeout', str(args.timeout)]
-            import subprocess
             r = subprocess.run([sys.executable] + argv,
                                env={**os.environ, 'LIBCAMERA_LOG_LEVELS': '*:3'})
             results.append((name, r.returncode))
         for name, rc in results:
             print('ALL', name, 'rc=', rc)
         return 0 if all(rc == 0 for _, rc in results) else 1
+
+    mode = args.mode
+    if mode == 'auto':
+        mode = 'raw' if (args.width > 1920 or args.height > 1440) else 'isp'
+    if mode == 'isp':
+        # Adreno a6xx EGL software debayer in libcamera 0.7.2 fails above
+        # 1920x1440 (GPU shader/dma-heap limit), and 4 buffers fail above ~1280x960.
+        if args.width > 1920 or args.height > 1440:
+            print('clamping resolution to 1920x1440 (soft-ISP EGL limit; '
+                  'use --mode raw for full resolution)')
+            args.width, args.height = 1920, 1440
+        if args.width * args.height * 4 * args.buffers > 30 * 1024 * 1024:
+            args.buffers = 2
+            print('reducing buffer_count to 2 (dma-heap limit)')
+
     cam = find_camera(cm, args.sensor)
-    print('camera:', cam.id, 'model:', prop(cam))
+    print('camera:', cam.id, 'model:', prop(cam), 'mode:', mode)
     cam.acquire()
     try:
-        cfg = cam.generate_configuration([libcamera.StreamRole.StillCapture])
-        stream_cfg = cfg.at(0)
-        stream_cfg.size = libcamera.Size(args.width, args.height)
-        stream_cfg.buffer_count = args.buffers
-        status = cfg.validate()
-        print('config:', stream_cfg.pixel_format, stream_cfg.size,
-              'stride:', stream_cfg.stride, 'bufs:', stream_cfg.buffer_count,
-              'validate:', status)
-        if status not in (libcamera.CameraConfiguration.Status.Valid,
-                          libcamera.CameraConfiguration.Status.Adjusted):
-            raise RuntimeError(f'invalid configuration: {status}')
-        cam.configure(cfg)
-        stream_cfg = cfg.at(0)
-        stream = stream_cfg.stream
-        alloc = libcamera.FrameBufferAllocator(cam)
-        nbufs = alloc.allocate(stream)
-        bufs = alloc.buffers(stream)
-        print('buffers:', nbufs, len(bufs))
-        reqs = []
-        for b in bufs:
-            req = cam.create_request()
-            if args.exposure is not None and not reqs:
-                req.set_control(libcamera.controls.ExposureTime, args.exposure)
-            if args.gain is not None and not reqs:
-                req.set_control(libcamera.controls.AnalogueGain, args.gain)
-            req.add_buffer(stream, b)
-            reqs.append(req)
-        cam.start()
-        print('started; queueing', len(bufs), 'requests')
-        for r in reqs:
-            cam.queue_request(r)
-        got = []
-        deadline = time.time() + args.timeout
-        try:
-            while len(got) < args.frames and time.time() < deadline:
-                ready, _, _ = select.select([cm.event_fd], [], [], 0.5)
-                done = cm.get_ready_requests()
-                if ready or done:
-                    print('event ready=', bool(ready), 'done=', len(done),
-                          'statuses=', [str(r.status) for r in reqs])
-                for r in done:
-                    got.append(r)
-                    if len(got) < args.frames:
-                        try:
-                            r.reuse()
-                            cam.queue_request(r)
-                        except Exception:
-                            pass
-        finally:
-            cam.stop()
-        if not got:
-            raise RuntimeError('no completed frames')
-        # last completed frame (AWB/AGC need ~15-20 frames to converge)
-        req = got[-1]
-        fb = req.buffers[stream]
-        plane = fb.planes[0]
-        mm = mmap.mmap(plane.fd, plane.length, access=mmap.ACCESS_READ, offset=plane.offset)
-        try:
-            buf = np.array(np.frombuffer(mm, dtype=np.uint8), copy=True)
-        finally:
-            mm.close()
-        w, h = stream_cfg.size.width, stream_cfg.size.height
-        stride = stream_cfg.stride
-        arr = buf[:stride * h].reshape(h, stride)[:, :w * 4].reshape(h, w, 4)
-        if args.raw:
-            arr.tofile(args.raw)
-        # ABGR8888 -> RGB
-        rgb = arr[:, :, [2, 1, 0]]
-        Image.fromarray(rgb, 'RGB').save(args.output, quality=92)
-        cy0, cy1, cx0, cx1 = h // 4, 3 * h // 4, w // 4, 3 * w // 4
-        center = rgb[cy0:cy1, cx0:cx1].mean(axis=(0, 1))
-        stats = {
-            'camera': args.sensor, 'frames': len(got), 'size': [w, h],
-            'format': str(stream_cfg.pixel_format),
-            'center_rgb': [round(float(x), 2) for x in center],
-            'mean': round(float(rgb.mean()), 2),
-            'std': round(float(rgb.std()), 2),
-            'output': args.output,
-        }
-        print('frames:', stats['frames'], 'size:', (w, h), 'fmt:', stats['format'],
-              'center_rgb:', stats['center_rgb'],
-              'mean:', stats['mean'], 'std:', stats['std'],
-              'output:', args.output)
+        if mode == 'raw':
+            stats = capture_raw(cm, cam, args)
+        else:
+            stats = capture_isp(cm, cam, args)
         if args.json:
             with open(args.json, 'w', encoding='utf-8') as f:
                 json.dump(stats, f, ensure_ascii=False, indent=2)
     finally:
         cam.release()
+
 
 if __name__ == '__main__':
     main()

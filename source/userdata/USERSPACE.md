@@ -10,7 +10,7 @@
 |---|---|---|
 | `camera/m2381-cam` | `/usr/local/bin/m2381-cam` | 纯开源软件 ISP：自动发现 media 拓扑、采 10-bit packed Bayer、去马赛克/AWB/JPEG |
 | `camera/m2381-cam-v2` | `/usr/local/bin/m2381-cam-v2` | V4L2 软件 ISP 增强版：迭代 AE 闭环（曝光/增益）、CCM、AWB、JSON 统计 |
-| `camera/m2381-libcamera` | `/usr/local/bin/m2381-libcamera` | libcamera 0.7.2 `simple` pipeline (qcom-camss) + soft IPA：软件 ISP 直出 ABGR8888，支持 AE/AWB/CCM 调校与多摄 |
+| `camera/m2381-libcamera` | `/usr/local/bin/m2381-libcamera` | libcamera 0.7.2 `simple` pipeline (qcom-camss)：<=1920x1440 走 soft IPA 直出 ABGR8888；更大尺寸自动走 Raw 流 + CPU 去马赛克（主摄 4080x3060 全分辨率），支持 `--mode/--all/--json/--raw` |
 | `camera/ipa/{s5kgn5sp,s5kgd2sp03,s5k3p9sx,s5k5e9yx04}.yaml` | `/usr/share/libcamera/ipa/simple/` | 四摄 soft-IPA 独立调校文件，消除 `uncalibrated.yaml` 回退；AWB 20 帧收敛 |
 | `modem/m2381-gnss` | `/usr/local/bin/m2381-gnss` | QMI LOC over QRTR 定位守护进程，解析 SV_INFO 输出追踪星数 |
 | `modem/modem-bringup` | `/usr/local/bin/modem-bringup` | remoteproc + QMI online + USIM provisioning（无卡正常退出、真故障失败） |
@@ -68,3 +68,22 @@ A 槽成功（`qbootctl -m a`），避免掉入 fastboot。
 
 > `build.sh` 目前只把 `audio/`、`rmtfs/`、`qbt/` 等既有素材装入 `dist/userdata.img`；
 > 本目录是上述设备侧组件的版本化权威副本，刷机后需按本文部署到设备。
+
+## 相机取图（m2381-libcamera）
+
+`m2381-libcamera OUTPUT [--sensor s5kgn5sp|s5kgd2sp03|s5k3p9sx|s5k5e9yx04] [--width W --height H]`
+
+- `--mode auto`（默认）：`<= 1920x1440` 走 **isp** 路径（SoftwareIsp + `ipa_soft_simple`，
+  20 帧收敛 AWB/AGC，ABGR8888 JPEG）；超过该尺寸自动切到 **raw** 路径。
+- **isp** 路径受 Adreno EGL 软去马赛克上限限制（1920x1440，>1280x960 时 buffer 降到 2）。
+- **raw** 路径（`--mode raw`，或宽高超过 1920x1440）：`StreamRole.Raw` 取全分辨率
+  Bayer（主摄 4080x3060，`SGBRG10_CSI2P`），CPU 端 AE 迭代 + numpy 双线性去马赛克。
+  - 本平台 VFE 的 packed RAW10 缓冲中，每个 5 字节组只有前 4 字节写入（像素低 8 位），
+    第 5 字节（MSB）为未写入的垃圾数据；raw 路径按 8-bit Bayer 平面提取（黑电平 16、
+    白电平 255），因此该路径为 8-bit 动态范围，不是 10-bit。
+  - AE 通过传感器 V4L2 子设备 `exposure` 控制（`analogue_gain` 默认 1024=1x）。控制值只在
+    **停流状态**写入（驱动在 `enable_streams` 里 `__v4l2_ctrl_handler_setup()` 应用缓存值）；
+    在取流过程中写曝光/增益会在帧中途改寄存器，导致该帧出现整段零像素/横线撕裂。
+  - 示例：`m2381-libcamera /tmp/full.jpg --sensor s5kgn5sp --width 4080 --height 3060 --json /tmp/full.json`
+    约 3 秒完成（2 轮 AE 收敛），输出 4080x3060 JPEG。
+- `--all DIR`：四摄各出一张 JPEG；`--raw FILE`：转储原始平面（isp 为 ABGR8888，raw 为 Bayer8）。
