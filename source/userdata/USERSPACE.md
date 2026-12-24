@@ -11,6 +11,7 @@
 | `camera/m2381-cam` | `/usr/local/bin/m2381-cam` | 纯开源软件 ISP：自动发现 media 拓扑、采 10-bit packed Bayer、去马赛克/AWB/JPEG |
 | `camera/m2381-cam-v2` | `/usr/local/bin/m2381-cam-v2` | V4L2 软件 ISP 增强版：迭代 AE 闭环（曝光/增益）、CCM、AWB、JSON 统计 |
 | `camera/m2381-libcamera` | `/usr/local/bin/m2381-libcamera` | libcamera 0.7.2 `simple` pipeline (qcom-camss) + soft IPA：软件 ISP 直出 ABGR8888，支持 AE/AWB/CCM 调校与多摄 |
+| `camera/ipa/{s5kgn5sp,s5kgd2sp03,s5k3p9sx,s5k5e9yx04}.yaml` | `/usr/share/libcamera/ipa/simple/` | 四摄 soft-IPA 独立调校文件，消除 `uncalibrated.yaml` 回退；AWB 20 帧收敛 |
 | `modem/m2381-gnss` | `/usr/local/bin/m2381-gnss` | QMI LOC over QRTR 定位守护进程，解析 SV_INFO 输出追踪星数 |
 | `modem/modem-bringup` | `/usr/local/bin/modem-bringup` | remoteproc + QMI online + USIM provisioning（无卡正常退出、真故障失败） |
 | `modem/modem-data` | `/usr/local/bin/modem-data` | ModemManager/Bearer 拨号与默认路由、DNS |
@@ -38,6 +39,7 @@ cc -O2 -Wall -Wextra -o /usr/local/bin/powerkey-policy \
 # 拷贝脚本与单元（示例：从构建仓同步到设备）
 install -m 0755 source/userdata/camera/m2381-cam /usr/local/bin/
 install -m 0755 source/userdata/camera/m2381-cam-v2 source/userdata/camera/m2381-libcamera /usr/local/bin/
+install -m 0644 source/userdata/camera/ipa/*.yaml /usr/share/libcamera/ipa/simple/
 for f in m2381-gnss modem-bringup modem-data sim-watch; do
     install -m 0755 "source/userdata/modem/$f" "/usr/local/bin/$f"
 done

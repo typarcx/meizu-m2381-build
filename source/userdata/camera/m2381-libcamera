@@ -4,7 +4,7 @@
 Uses upstream simple pipeline (qcom-camss) with SoftwareIsp + ipa_soft_simple.
 Software ISP outputs ABGR8888 frames directly (no vendor HAL / no Android).
 """
-import argparse, mmap, os, select, struct, sys, time
+import argparse, json, mmap, os, select, struct, sys, time
 import libcamera
 import numpy as np
 from PIL import Image
@@ -29,11 +29,43 @@ def main():
     ap.add_argument('--height', type=int, default=1530)
     ap.add_argument('--exposure', type=int, default=None)
     ap.add_argument('--gain', type=float, default=None)
-    ap.add_argument('--frames', type=int, default=3)
-    ap.add_argument('--timeout', type=float, default=15.0)
+    ap.add_argument('--buffers', type=int, default=4,
+                    help=' number of V4L2 buffers to allocate')
+    ap.add_argument('--frames', type=int, default=20,
+                    help=' frames to capture; last converged frame is saved')
+    ap.add_argument('--timeout', type=float, default=30.0)
+    ap.add_argument('--json', default=None, help=' write capture statistics JSON')
+    ap.add_argument('--raw', default=None, help=' save raw ABGR8888 buffer')
+    ap.add_argument('--all', action='store_true',
+                    help=' capture one JPEG per camera (output used as directory)')
     args = ap.parse_args()
 
+    # Adreno a6xx EGL software debayer in libcamera 0.7.2 fails above
+    # 1920x1440 (GPU shader/dma-heap limit), and 4 buffers fail above ~1280x960.
+    if args.width > 1920 or args.height > 1440:
+        print('clamping resolution to 1920x1440 (soft-ISP EGL limit)')
+        args.width, args.height = 1920, 1440
+    if args.width * args.height * 4 * args.buffers > 30 * 1024 * 1024:
+        args.buffers = 2
+        print('reducing buffer_count to 2 (dma-heap limit)')
+
     cm = libcamera.CameraManager.singleton()
+    if args.all:
+        os.makedirs(args.output, exist_ok=True)
+        results = []
+        for c in cm.cameras:
+            name = prop(c)
+            out = os.path.join(args.output, f'{name}.jpg')
+            argv = [sys.argv[0], out, '--sensor', name,
+                    '--width', str(args.width), '--height', str(args.height),
+                    '--frames', str(args.frames), '--timeout', str(args.timeout)]
+            import subprocess
+            r = subprocess.run([sys.executable] + argv,
+                               env={**os.environ, 'LIBCAMERA_LOG_LEVELS': '*:3'})
+            results.append((name, r.returncode))
+        for name, rc in results:
+            print('ALL', name, 'rc=', rc)
+        return 0 if all(rc == 0 for _, rc in results) else 1
     cam = find_camera(cm, args.sensor)
     print('camera:', cam.id, 'model:', prop(cam))
     cam.acquire()
@@ -41,7 +73,7 @@ def main():
         cfg = cam.generate_configuration([libcamera.StreamRole.StillCapture])
         stream_cfg = cfg.at(0)
         stream_cfg.size = libcamera.Size(args.width, args.height)
-        stream_cfg.buffer_count = 4
+        stream_cfg.buffer_count = args.buffers
         status = cfg.validate()
         print('config:', stream_cfg.pixel_format, stream_cfg.size,
               'stride:', stream_cfg.stride, 'bufs:', stream_cfg.buffer_count,
@@ -90,7 +122,7 @@ def main():
             cam.stop()
         if not got:
             raise RuntimeError('no completed frames')
-        # last completed frame
+        # last completed frame (AWB/AGC need ~15-20 frames to converge)
         req = got[-1]
         fb = req.buffers[stream]
         plane = fb.planes[0]
@@ -102,15 +134,28 @@ def main():
         w, h = stream_cfg.size.width, stream_cfg.size.height
         stride = stream_cfg.stride
         arr = buf[:stride * h].reshape(h, stride)[:, :w * 4].reshape(h, w, 4)
+        if args.raw:
+            arr.tofile(args.raw)
         # ABGR8888 -> RGB
         rgb = arr[:, :, [2, 1, 0]]
         Image.fromarray(rgb, 'RGB').save(args.output, quality=92)
         cy0, cy1, cx0, cx1 = h // 4, 3 * h // 4, w // 4, 3 * w // 4
         center = rgb[cy0:cy1, cx0:cx1].mean(axis=(0, 1))
-        print('frames:', len(got), 'size:', (w, h), 'fmt:', stream_cfg.pixel_format,
-              'center_rgb:', [round(float(x), 2) for x in center],
-              'mean:', round(float(rgb.mean()), 2), 'std:', round(float(rgb.std()), 2),
+        stats = {
+            'camera': args.sensor, 'frames': len(got), 'size': [w, h],
+            'format': str(stream_cfg.pixel_format),
+            'center_rgb': [round(float(x), 2) for x in center],
+            'mean': round(float(rgb.mean()), 2),
+            'std': round(float(rgb.std()), 2),
+            'output': args.output,
+        }
+        print('frames:', stats['frames'], 'size:', (w, h), 'fmt:', stats['format'],
+              'center_rgb:', stats['center_rgb'],
+              'mean:', stats['mean'], 'std:', stats['std'],
               'output:', args.output)
+        if args.json:
+            with open(args.json, 'w', encoding='utf-8') as f:
+                json.dump(stats, f, ensure_ascii=False, indent=2)
     finally:
         cam.release()
 

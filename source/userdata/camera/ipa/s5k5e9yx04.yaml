@@ -1,0 +1,17 @@
+# Meizu 20 (m2381) soft-IPA tuning for Samsung ISOCELL sensors.
+# Black level is auto-estimated by the soft ISP from the raw histogram;
+# AWB (grey-world) + Agc + Adjust are enabled with identity CCM baseline.
+%YAML 1.1
+---
+version: 1
+algorithms:
+  - BlackLevel:
+  - Awb:
+  - Ccm:
+      ccms:
+        - ct: 6500
+          ccm: [ 1, 0, 0,
+                 0, 1, 0,
+                 0, 0, 1 ]
+  - Adjust:
+  - Agc:
