@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""m2381-libcamera: libcamera + soft IPA capture for Meizu 20 (m2381).
+
+Uses upstream simple pipeline (qcom-camss) with SoftwareIsp + ipa_soft_simple.
+Software ISP outputs ABGR8888 frames directly (no vendor HAL / no Android).
+"""
+import argparse, mmap, os, select, struct, sys, time
+import libcamera
+import numpy as np
+from PIL import Image
+
+def prop(model):
+    for k, v in model.properties.items():
+        if k.name == 'Model':
+            return v
+    return None
+
+def find_camera(cm, name):
+    for c in cm.cameras:
+        if name == 'auto' or prop(c) == name:
+            return c
+    raise RuntimeError(f'camera {name} not found: {[prop(c) for c in cm.cameras]}')
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('output', nargs='?', default='/tmp/m2381-libcamera.jpg')
+    ap.add_argument('--sensor', default='s5kgn5sp')
+    ap.add_argument('--width', type=int, default=2040)
+    ap.add_argument('--height', type=int, default=1530)
+    ap.add_argument('--exposure', type=int, default=None)
+    ap.add_argument('--gain', type=float, default=None)
+    ap.add_argument('--frames', type=int, default=3)
+    ap.add_argument('--timeout', type=float, default=15.0)
+    args = ap.parse_args()
+
+    cm = libcamera.CameraManager.singleton()
+    cam = find_camera(cm, args.sensor)
+    print('camera:', cam.id, 'model:', prop(cam))
+    cam.acquire()
+    try:
+        cfg = cam.generate_configuration([libcamera.StreamRole.StillCapture])
+        stream_cfg = cfg.at(0)
+        stream_cfg.size = libcamera.Size(args.width, args.height)
+        stream_cfg.buffer_count = 4
+        status = cfg.validate()
+        print('config:', stream_cfg.pixel_format, stream_cfg.size,
+              'stride:', stream_cfg.stride, 'bufs:', stream_cfg.buffer_count,
+              'validate:', status)
+        if status not in (libcamera.CameraConfiguration.Status.Valid,
+                          libcamera.CameraConfiguration.Status.Adjusted):
+            raise RuntimeError(f'invalid configuration: {status}')
+        cam.configure(cfg)
+        stream_cfg = cfg.at(0)
+        stream = stream_cfg.stream
+        alloc = libcamera.FrameBufferAllocator(cam)
+        nbufs = alloc.allocate(stream)
+        bufs = alloc.buffers(stream)
+        print('buffers:', nbufs, len(bufs))
+        reqs = []
+        for b in bufs:
+            req = cam.create_request()
+            if args.exposure is not None and not reqs:
+                req.set_control(libcamera.controls.ExposureTime, args.exposure)
+            if args.gain is not None and not reqs:
+                req.set_control(libcamera.controls.AnalogueGain, args.gain)
+            req.add_buffer(stream, b)
+            reqs.append(req)
+        cam.start()
+        print('started; queueing', len(bufs), 'requests')
+        for r in reqs:
+            cam.queue_request(r)
+        got = []
+        deadline = time.time() + args.timeout
+        try:
+            while len(got) < args.frames and time.time() < deadline:
+                ready, _, _ = select.select([cm.event_fd], [], [], 0.5)
+                done = cm.get_ready_requests()
+                if ready or done:
+                    print('event ready=', bool(ready), 'done=', len(done),
+                          'statuses=', [str(r.status) for r in reqs])
+                for r in done:
+                    got.append(r)
+                    if len(got) < args.frames:
+                        try:
+                            r.reuse()
+                            cam.queue_request(r)
+                        except Exception:
+                            pass
+        finally:
+            cam.stop()
+        if not got:
+            raise RuntimeError('no completed frames')
+        # last completed frame
+        req = got[-1]
+        fb = req.buffers[stream]
+        plane = fb.planes[0]
+        mm = mmap.mmap(plane.fd, plane.length, access=mmap.ACCESS_READ, offset=plane.offset)
+        try:
+            buf = np.array(np.frombuffer(mm, dtype=np.uint8), copy=True)
+        finally:
+            mm.close()
+        w, h = stream_cfg.size.width, stream_cfg.size.height
+        stride = stream_cfg.stride
+        arr = buf[:stride * h].reshape(h, stride)[:, :w * 4].reshape(h, w, 4)
+        # ABGR8888 -> RGB
+        rgb = arr[:, :, [2, 1, 0]]
+        Image.fromarray(rgb, 'RGB').save(args.output, quality=92)
+        cy0, cy1, cx0, cx1 = h // 4, 3 * h // 4, w // 4, 3 * w // 4
+        center = rgb[cy0:cy1, cx0:cx1].mean(axis=(0, 1))
+        print('frames:', len(got), 'size:', (w, h), 'fmt:', stream_cfg.pixel_format,
+              'center_rgb:', [round(float(x), 2) for x in center],
+              'mean:', round(float(rgb.mean()), 2), 'std:', round(float(rgb.std()), 2),
+              'output:', args.output)
+    finally:
+        cam.release()
+
+if __name__ == '__main__':
+    main()

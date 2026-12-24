@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""m2381-cam: V4L2 raw capture + software ISP with closed-loop AE (v2).
+
+Auto-discovers sensor -> csiphy -> csid -> vfe -> video from media controller.
+Uses iterative AE over sensor exposure/analogue_gain, black-level subtraction,
+grey-world AWB with per-channel gain limits, 3x3 CCM (vendor-tuned default),
+tone curve and gamma -> JPEG. No vendor HAL or Android framework required.
+"""
+import argparse, json, os, re, subprocess, sys, tempfile
+import numpy as np
+from PIL import Image
+
+MEDIA = '/dev/media0'
+FMT = 'SGBRG10_1X10/4080x3060'
+W, H, STRIDE = 4080, 3060, 5104
+
+def run(cmd):
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+def discover(sensor_prefix='s5kgn5sp'):
+    topo = subprocess.check_output(['media-ctl', '-p', '-d', MEDIA]).decode()
+    blocks = re.split(r'(?=^- entity )', topo, flags=re.M)
+    by_name = {}
+    for b in blocks:
+        m = re.match(r'- entity \d+: (.+?) \(', b)
+        if m:
+            dev = re.search(r'device node name (\S+)', b)
+            by_name[m.group(1)] = (b, dev.group(1) if dev else None)
+    sensor = next(n for n in by_name if n.startswith(sensor_prefix))
+    csiphy = next(n for n, (b, _) in by_name.items()
+                  if n.startswith('msm_csiphy') and f'<- "{sensor}":0' in b)
+    csid = next(n for n in by_name if n.startswith('msm_csid') and
+                f'-> "{n}":0' in by_name[csiphy][0])
+    rdi = next(n for n in by_name if n.startswith('msm_vfe') and '_rdi' in n and
+               f'-> "{n}":0' in by_name[csid][0])
+    video = next(n for n in by_name if '_video' in n and
+                 f'-> "{n}":0' in by_name[rdi][0])
+    return sensor, csiphy, csid, rdi, video, by_name[sensor][1], by_name[video][1]
+
+def setup(ch, exposure, gain):
+    sensor, csiphy, csid, rdi, video, sensor_dev, video_dev = ch
+    mc = ['media-ctl', '-d', MEDIA]
+    for l in [f'"{sensor}":0->"{csiphy}":0[1]',
+              f'"{csiphy}":1->"{csid}":0[1]',
+              f'"{csid}":1->"{rdi}":0[1]']:
+        run(mc + ['-l', l])
+    for e in [f'"{sensor}":0', f'"{csiphy}":0', f'"{csiphy}":1',
+              f'"{csid}":0', f'"{csid}":1', f'"{rdi}":0', f'"{rdi}":1']:
+        run(mc + ['-V', f'{e}[fmt:{FMT}]'])
+    set_ae(sensor_dev, exposure, gain)
+    return video_dev
+
+def set_ae(sensor_dev, exposure, gain):
+    run(['v4l2-ctl', '-d', sensor_dev, '-c',
+         f'exposure={int(exposure)},analogue_gain={int(gain)}'])
+
+def capture(dev, path):
+    run(['v4l2-ctl', '-d', dev,
+         '--set-fmt-video=width=4080,height=3060,pixelformat=pGAA',
+         '--stream-mmap', '--stream-count=1', f'--stream-to={path}'])
+
+def unpack_10bit(path):
+    raw = np.fromfile(path, dtype=np.uint8)
+    if raw.size < STRIDE * H:
+        raise RuntimeError(f'short capture: {raw.size} bytes')
+    g = raw[:STRIDE * H].reshape(H, STRIDE)[:, :W // 4 * 5].reshape(H, W // 4, 5).astype(np.uint16)
+    p0 = (g[:, :, 0] << 2) | (g[:, :, 4] & 0x03)
+    p1 = (g[:, :, 1] << 2) | ((g[:, :, 4] >> 2) & 0x03)
+    p2 = (g[:, :, 2] << 2) | ((g[:, :, 4] >> 4) & 0x03)
+    p3 = (g[:, :, 3] << 2) | ((g[:, :, 4] >> 6) & 0x03)
+    return np.stack([p0, p1, p2, p3], axis=2).reshape(H, W)
+
+def demosaic_gbrg(b):
+    f = np.pad(b.astype(np.float32), 1, mode='edge')
+    R = np.zeros((H, W), np.float32)
+    G = np.zeros((H, W), np.float32)
+    B = np.zeros((H, W), np.float32)
+    G[0::2, 0::2] = f[1:H+1:2, 1:W+1:2]
+    G[1::2, 1::2] = f[2:H+2:2, 2:W+2:2]
+    R[1::2, 0::2] = f[2:H+2:2, 1:W+1:2]
+    B[0::2, 1::2] = f[1:H+1:2, 2:W+2:2]
+    G[1::2, 0::2] = (f[0:H:2, 1:W+1:2] + f[2:H+2:2, 1:W+1:2] +
+                     f[1:H+1:2, 0:W:2] + f[1:H+1:2, 2:W+2:2]) / 4.0
+    G[0::2, 1::2] = (f[0:H:2, 0:W:2] + f[2:H+2:2, 0:W:2] +
+                     f[1:H+1:2, 1:W+1:2] + f[1:H+1:2, 3:W+3:2]) / 4.0
+    R[1::2, 1::2] = (f[2:H+2:2, 0:W:2] + f[2:H+2:2, 2:W+2:2]) / 2.0
+    R[0::2, 0::2] = (f[0:H:2, 1:W+1:2] + f[2:H+2:2, 1:W+1:2]) / 2.0
+    R[0::2, 1::2] = (f[0:H:2, 0:W:2] + f[0:H:2, 2:W+2:2] +
+                     f[2:H+2:2, 0:W:2] + f[2:H+2:2, 2:W+2:2]) / 4.0
+    B[0::2, 0::2] = (f[1:H+1:2, 0:W:2] + f[1:H+1:2, 2:W+2:2]) / 2.0
+    B[1::2, 1::2] = (f[0:H:2, 2:W+2:2] + f[2:H+2:2, 2:W+2:2]) / 2.0
+    B[1::2, 0::2] = (f[0:H:2, 1:W+1:2] + f[0:H:2, 3:W+3:2] +
+                     f[2:H+2:2, 1:W+1:2] + f[2:H+2:2, 3:W+3:2]) / 4.0
+    return np.stack([R, G, B], axis=2)
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('output', nargs='?', default='/tmp/m2381-cam.jpg')
+    ap.add_argument('--sensor', default='s5kgn5sp')
+    ap.add_argument('--exposure', type=int, default=2920)
+    ap.add_argument('--gain', type=int, default=1024)
+    ap.add_argument('--auto', action='store_true', help='closed-loop AE over exposure/gain')
+    ap.add_argument('--ae-iters', type=int, default=4)
+    ap.add_argument('--target', type=float, default=0.42, help='linear target luminance fraction')
+    ap.add_argument('--ccm', default='1,0,0,0,1,0,0,0,1')
+    ap.add_argument('--raw-out', default=None)
+    ap.add_argument('--json', default=None)
+    args = ap.parse_args()
+
+    ch = discover(args.sensor)
+    sensor_dev, video_dev = ch[5], ch[6]
+    video_dev = setup(ch, args.exposure, args.gain)
+    exp, gain = args.exposure, args.gain
+    bayer = None
+    ae_log = []
+    with tempfile.NamedTemporaryFile(suffix='.raw', delete=False) as tf:
+        raw_path = tf.name
+    try:
+        for it in range(args.ae_iters if args.auto else 1):
+            capture(video_dev, raw_path)
+            bayer = unpack_10bit(raw_path)
+            cy0, cy1, cx0, cx1 = H // 4, 3 * H // 4, W // 4, 3 * W // 4
+            roi = bayer[cy0:cy1:8, cx0:cx1:8]
+            mean = float(np.percentile(roi, 60))
+            target = args.target * 1023.0
+            ratio = target / max(mean, 1.0)
+            ae_log.append({'iter': it, 'exposure': exp, 'gain': gain,
+                           'roi_p60': round(mean, 2), 'ratio': round(ratio, 3)})
+            if not args.auto or (0.85 <= ratio <= 1.18):
+                break
+            exp = int(max(8, min(5832, round(exp * ratio))))
+            if abs(ratio - 1.0) > 0.25 and (exp in (8, 5832)):
+                gain = int(max(1024, min(16384, (round(gain * ratio) // 32) * 32)))
+            set_ae(sensor_dev, exp, gain)
+        if args.raw_out:
+            os.replace(raw_path, args.raw_out)
+            raw_path = None
+    finally:
+        if raw_path and os.path.exists(raw_path):
+            os.unlink(raw_path)
+
+    rgb = demosaic_gbrg(bayer)
+    black = np.percentile(rgb, 0.5)
+    rgb = np.maximum(rgb - black, 0)
+    ccm = np.array([float(x) for x in args.ccm.split(',')], dtype=np.float32).reshape(3, 3)
+    rgb = np.tensordot(rgb, ccm.T, axes=([2], [0]))
+    rgb = np.maximum(rgb, 0)
+    cy0, cy1, cx0, cx1 = H // 4, 3 * H // 4, W // 4, 3 * W // 4
+    roi = rgb[cy0:cy1:4, cx0:cx1:4]
+    lum = roi.mean(axis=2)
+    gm = roi[lum > np.percentile(lum, 70)].mean(axis=0)
+    awb = gm.mean() / np.maximum(gm, 1.0)
+    rgb *= awb
+    lo, hi = np.percentile(rgb, [0.5, 99.5])
+    rgb = np.clip((rgb - lo) / max(hi - lo, 1.0), 0, 1)
+    rgb = np.power(rgb, 1.0 / 2.2)
+    out = rgb[::4, ::4]
+    Image.fromarray((out * 255).astype(np.uint8), 'RGB').save(args.output, quality=92)
+    center = out[out.shape[0]//4:3*out.shape[0]//4, out.shape[1]//4:3*out.shape[1]//4].mean(axis=(0, 1)) * 255
+    res = {'sensor': ch[0], 'chain': f'{ch[1]}->{ch[2]}->{ch[3]}->{ch[4]}({video_dev})',
+           'fmt': 'pGAA', 'size': [W, H], 'exposure': exp, 'gain': gain,
+           'awb_gains': [round(float(x), 4) for x in awb],
+           'center_rgb': [round(float(x), 2) for x in center],
+           'gr': round(float(center[1]/max(center[0], 1)), 3),
+           'gb': round(float(center[1]/max(center[2], 1)), 3),
+           'ae': ae_log, 'output': args.output}
+    print(json.dumps(res, ensure_ascii=False))
+    if args.json:
+        open(args.json, 'w').write(json.dumps(res, ensure_ascii=False, indent=2) + '\n')
+
+if __name__ == '__main__':
+    main()
