@@ -1,11 +1,16 @@
-# Meizu 20 (m2381) soft-IPA tuning for Samsung ISOCELL sensors.
-# Black level is auto-estimated by the soft ISP from the raw histogram;
-# AWB (grey-world) + Agc + Adjust are enabled with identity CCM baseline.
+# Meizu 20 (m2381) soft-IPA tuning for Samsung S5KGN5SP03 (rear main).
+# Black level: 10-bit dark offset measured at 64 LSB -> 16-bit 64 << 6 = 4096
+# (soft ISP converts to 8-bit via >> 8 => 16). Fixed here instead of relying
+# on histogram auto-estimation so low-light frames with clipped blacks stay stable.
+# AWB: grey-world + temporal converge (needs ~20 frames).
+# CCM: identity; sm8550 chromatix carries no scalar 3x3 CCM (tintless colour
+# correction lives in the vendor ISP), so neutral rendering comes from AWB.
 %YAML 1.1
 ---
 version: 1
 algorithms:
   - BlackLevel:
+      blackLevel: 4096
   - Awb:
   - Ccm:
       ccms:
